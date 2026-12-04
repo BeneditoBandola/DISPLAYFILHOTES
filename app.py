@@ -88,24 +88,48 @@ def _slug_arquivo(texto):
     limpo = re.sub(r"[^A-Za-z0-9_-]+", "_", str(texto).strip().lower()).strip("_")
     return limpo or "display"
 
-def _resolver_imagem_display(nome, imagem_salva=None):
-    if imagem_salva and os.path.exists(imagem_salva):
-        return imagem_salva
-    if nome == "DISPLAY MINI CLIENTES - FILHOTES":
-        for cand in ["display.png", "display.jpg", os.path.join(PASTA_IMAGENS, "display.png")]:
-            if os.path.exists(cand):
-                return cand
-    return imagem_salva
+def _resolver_imagem_por_codigo_royal(codigo_royal):
+    """Retorna o caminho da imagem SOMENTE se o nome do arquivo bater exatamente com o código Royal."""
+    codigo_limpo = str(codigo_royal or "").strip().upper()
+    if not codigo_limpo:
+        return None
+
+    candidatos_base = [
+        codigo_limpo,
+        os.path.join(PASTA_IMAGENS, codigo_limpo),
+    ]
+    extensoes = [".png", ".jpg", ".jpeg", ".PNG", ".JPG", ".JPEG"]
+
+    for base in candidatos_base:
+        for ext in extensoes:
+            caminho = f"{base}{ext}"
+            if os.path.exists(caminho) and os.path.isfile(caminho):
+                nome_sem_ext = os.path.splitext(os.path.basename(caminho))[0].upper()
+                if nome_sem_ext == codigo_limpo:
+                    return caminho
+
+    # Caso o arquivo esteja na raiz com extensão diferente ou caixa mista
+    for pasta in [".", PASTA_IMAGENS]:
+        if os.path.isdir(pasta):
+            for arq in os.listdir(pasta):
+                caminho = os.path.join(pasta, arq)
+                if os.path.isfile(caminho):
+                    nome_sem_ext, ext = os.path.splitext(arq)
+                    if ext.lower() in [".png", ".jpg", ".jpeg"] and nome_sem_ext.upper() == codigo_limpo:
+                        return caminho
+
+    return None
 
 def _estrutura_padrao_item(nome, codigo_royal="", saldo_inicial=0, filial_inicial=None, imagem=None):
     saldos = {filial: 0 for filial in TODAS_FILIAIS}
     if filial_inicial in saldos:
         saldos[filial_inicial] = int(saldo_inicial)
-    img_final = _resolver_imagem_display(nome.strip().upper(), imagem)
+    royal_upper = str(codigo_royal or "").strip().upper()
+    img_exata = _resolver_imagem_por_codigo_royal(royal_upper)
     return {
-        "codigo_royal": str(codigo_royal or "").strip().upper(),
+        "codigo_royal": royal_upper,
         "nome": nome.strip().upper(),
-        "imagem": img_final,
+        "imagem": img_exata,
         "saldos_por_filial": saldos
     }
 
@@ -127,7 +151,7 @@ def _normalizar_dados_json(dados):
                     saldos[filial] = int(val)
                 except (ValueError, TypeError):
                     saldos[filial] = 0
-            imagem = _resolver_imagem_display(nome, item.get("imagem"))
+            imagem = _resolver_imagem_por_codigo_royal(codigo_royal)
             normalizados.append({
                 "codigo_royal": codigo_royal,
                 "nome": nome,
@@ -140,14 +164,15 @@ def salvar_displays_json(dados):
     with open(ARQUIVO_JSON_DISPLAYS, "w", encoding="utf-8") as f:
         json.dump(dados, f, ensure_ascii=False, indent=2)
 
-def salvar_imagem_upload(uploaded_file, nome_display):
-    if not uploaded_file:
+def salvar_imagem_upload(uploaded_file, codigo_royal):
+    """Salva o upload com o nome exato do código Royal."""
+    codigo_limpo = str(codigo_royal or "").strip().upper()
+    if not uploaded_file or not codigo_limpo:
         return None
-    os.makedirs(PASTA_IMAGENS, exist_ok=True)
     ext = os.path.splitext(uploaded_file.name)[1].lower()
     if ext not in [".png", ".jpg", ".jpeg"]:
         ext = ".png"
-    caminho = os.path.join(PASTA_IMAGENS, f"{_slug_arquivo(nome_display)}{ext}")
+    caminho = f"{codigo_limpo}{ext}"
     with open(caminho, "wb") as f:
         f.write(uploaded_file.getbuffer())
     return caminho
@@ -169,8 +194,7 @@ def carregar_e_sincronizar_displays():
     for nome_fixo in DISPLAYS_NO_CODIGO:
         nome_upper = nome_fixo.strip().upper()
         if nome_upper not in nomes_existentes:
-            img = _resolver_imagem_display(nome_upper, "display.png" if nome_upper == "DISPLAY MINI CLIENTES - FILHOTES" else None)
-            dados.append(_estrutura_padrao_item(nome_upper, imagem=img))
+            dados.append(_estrutura_padrao_item(nome_upper))
             nomes_existentes.add(nome_upper)
             alterado = True
 
@@ -198,19 +222,17 @@ def upsert_display_json(codigo_royal, nome_display, filial, saldo, caminho_image
         if item["nome"] == nome_upper:
             if royal_upper:
                 item["codigo_royal"] = royal_upper
-            if caminho_imagem:
-                item["imagem"] = caminho_imagem
+            item["imagem"] = _resolver_imagem_por_codigo_royal(item["codigo_royal"])
             item["saldos_por_filial"][filial] = saldo_int
             salvar_displays_json(dados)
             return "atualizado"
 
-    img_final = caminho_imagem or _resolver_imagem_display(nome_upper, None)
     dados.append(_estrutura_padrao_item(
         nome_upper,
         codigo_royal=royal_upper,
         saldo_inicial=saldo_int,
         filial_inicial=filial,
-        imagem=img_final
+        imagem=caminho_imagem
     ))
     salvar_displays_json(dados)
     return "criado"
@@ -221,8 +243,7 @@ def atualizar_estoque_existente(nome_display, filial, novo_saldo=None, acrescimo
         if item["nome"] == nome_display:
             if novo_codigo_royal is not None and novo_codigo_royal.strip():
                 item["codigo_royal"] = novo_codigo_royal.strip().upper()
-            if caminho_imagem:
-                item["imagem"] = caminho_imagem
+            item["imagem"] = _resolver_imagem_por_codigo_royal(item.get("codigo_royal", ""))
             saldo_atual = int(item["saldos_por_filial"].get(filial, 0))
             if acrescimo is not None:
                 item["saldos_por_filial"][filial] = max(0, saldo_atual + int(acrescimo))
@@ -379,9 +400,9 @@ def montar_corpo_email(preset_texto, saudacao, nome_cliente, codigo_cliente, end
     imagens_anexar = []
     vistos_cid = set()
     for idx, it in enumerate(itens_solicitados):
-        img_path = it.get("imagem")
+        img_path = _resolver_imagem_por_codigo_royal(it.get("codigo_royal"))
         if img_path and os.path.exists(img_path):
-            cid = f"img_item_{idx}_{_slug_arquivo(it['nome'])}"
+            cid = f"img_item_{idx}_{_slug_arquivo(it.get('codigo_royal', it['nome']))}"
             if cid not in vistos_cid:
                 vistos_cid.add(cid)
                 imagens_anexar.append((cid, it["nome"], img_path))
@@ -595,7 +616,7 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
     with aba_cad:
         c1, c2 = st.columns([1, 2])
         with c1:
-            royal_cad = st.text_input("Código Royal:", placeholder="Ex: 10452", key="royal_cad_json")
+            royal_cad = st.text_input("Código Royal:", placeholder="Ex: ROYMMK1234", key="royal_cad_json")
         with c2:
             novo_display_input = st.text_input("Nome do material/display:", placeholder="Ex: DISPLAY NOVO MODELO", key="novo_display_json")
 
@@ -605,12 +626,16 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
         with c4:
             saldo_cadastro = st.number_input("Saldo:", min_value=0, step=1, value=0, key="saldo_display_json")
 
-        foto_cad = st.file_uploader("Foto do produto/display (opcional):", type=["png", "jpg", "jpeg"], key="foto_cad_json")
+        st.caption("A imagem só será vinculada se o nome do arquivo bater exatamente com o Código Royal (ex.: `ROYMMK1234.png`).")
+        foto_cad = st.file_uploader("Upload de foto (será salva como <CODIGO_ROYAL>.png/.jpg):", type=["png", "jpg", "jpeg"], key="foto_cad_json")
 
         if st.button("💾 Salvar no displays.json", use_container_width=True):
             if novo_display_input.strip():
-                caminho_foto = salvar_imagem_upload(foto_cad, novo_display_input) if foto_cad else None
-                status = upsert_display_json(royal_cad, novo_display_input, filial_cadastro, saldo_cadastro, caminho_imagem=caminho_foto)
+                royal_limpo = royal_cad.strip().upper()
+                caminho_foto = salvar_imagem_upload(foto_cad, royal_limpo) if (foto_cad and royal_limpo) else None
+                if foto_cad and not royal_limpo:
+                    alerta_aviso("⚠️ Informe o Código Royal para salvar a imagem com o nome exato do código.")
+                status = upsert_display_json(royal_limpo, novo_display_input, filial_cadastro, saldo_cadastro, caminho_imagem=caminho_foto)
                 if status == "criado":
                     st.session_state["msg_estoque_atualizado"] = f"✅ Display cadastrado em {filial_cadastro} com saldo {int(saldo_cadastro)}!"
                 else:
@@ -627,19 +652,21 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
             disp_existente = st.selectbox("Escolha o display já cadastrado:", lista_displays, key="disp_est_sel")
             item_atual = obter_item_display(dados_displays, disp_existente)
             royal_atual = item_atual.get("codigo_royal", "") if item_atual else ""
-            img_atual = item_atual.get("imagem") if item_atual else None
 
             filial_est = st.selectbox("Filial para atualizar:", TODAS_FILIAIS, key="filial_est_sel")
             saldo_atual_est = obter_saldo_display(dados_displays, disp_existente, filial_est)
             st.info(f"**Código Royal atual:** {royal_atual or 'Não informado'}  |  **Saldo atual em {filial_est}:** **{saldo_atual_est}**")
 
-            if img_atual and os.path.exists(img_atual):
-                st.image(img_atual, caption=f"Foto atual: {img_atual}", width=160)
-            else:
-                st.caption("Nenhuma foto vinculada a este item no momento.")
+            royal_edit = st.text_input("Código Royal:", value=royal_atual, key="royal_est_edit")
+            royal_para_busca = royal_edit.strip().upper() or royal_atual
+            img_atual = _resolver_imagem_por_codigo_royal(royal_para_busca)
 
-            foto_edit = st.file_uploader("Nova foto para este display (opcional):", type=["png", "jpg", "jpeg"], key="foto_est_edit")
-            royal_edit = st.text_input("Código Royal (opcional — deixe em branco para manter):", value=royal_atual, key="royal_est_edit")
+            if img_atual and os.path.exists(img_atual):
+                st.image(img_atual, caption=f"Imagem encontrada ({img_atual})", width=160)
+            else:
+                st.caption(f"Nenhuma imagem encontrada com o nome exato '{royal_para_busca or 'sem código'}' (.png/.jpg/.jpeg).")
+
+            foto_edit = st.file_uploader("Upload de foto (salva com o nome exato do Código Royal):", type=["png", "jpg", "jpeg"], key="foto_est_edit")
             tipo_ajuste = st.radio("Como deseja atualizar o saldo?", ["Somar entrada (+)", "Definir saldo exato (=)"], horizontal=True, key="tipo_ajuste_est")
 
             if tipo_ajuste == "Somar entrada (+)":
@@ -655,7 +682,9 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
                 if not confirmar_ajuste:
                     st.warning("Marque a caixa de confirmação antes de salvar.")
                 else:
-                    nova_img = salvar_imagem_upload(foto_edit, disp_existente) if foto_edit else None
+                    if foto_edit and not royal_para_busca:
+                        alerta_aviso("⚠️ Informe o Código Royal antes de salvar a imagem.")
+                    nova_img = salvar_imagem_upload(foto_edit, royal_para_busca) if (foto_edit and royal_para_busca) else None
                     atualizar_estoque_existente(
                         nome_display=disp_existente,
                         filial=filial_est,
@@ -816,9 +845,9 @@ if cliente is not None and codigo_int is not None:
     itens_solicitados = []
     for nome_disp in displays_escolhidos:
         item_obj = obter_item_display(dados_displays, nome_disp) or {}
-        royal_d = item_obj.get("codigo_royal", "")
+        royal_d = str(item_obj.get("codigo_royal", "") or "").strip().upper()
         saldo_d = obter_saldo_display(dados_displays, nome_disp, filial_selecionada)
-        img_d = _resolver_imagem_display(nome_disp, item_obj.get("imagem"))
+        img_d = _resolver_imagem_por_codigo_royal(royal_d)
 
         col_d1, col_d2, col_d3 = st.columns([3, 1, 1])
         with col_d1:
