@@ -2,6 +2,7 @@ import streamlit as st
 import pandas as pd
 from fpdf import FPDF
 from datetime import datetime
+from zoneinfo import ZoneInfo
 import os
 import smtplib
 from email.mime.multipart import MIMEMultipart
@@ -11,6 +12,11 @@ from email.mime.image import MIMEImage
 from email import encoders
 
 st.set_page_config(page_title="Emissão Rápida", layout="centered")
+
+TZ_BR = ZoneInfo("America/Sao_Paulo")
+
+def agora_br():
+    return datetime.now(TZ_BR)
 
 # --- ESTILIZAÇÃO DO TEMA ---
 st.markdown("""
@@ -106,7 +112,7 @@ def enviar_email_gmail(destinatarios, cc_list, assunto, nome_cliente, codigo_cli
         msg_alt = MIMEMultipart('alternative')
         msg.attach(msg_alt)
         
-        hora_atual = datetime.now().hour
+        hora_atual = agora_br().hour
         saudacao = "Bom dia" if hora_atual < 12 else ("Boa tarde" if hora_atual < 18 else "Boa noite")
         
         html = """<html><body style="font-family: Arial, sans-serif; color: #333; line-height: 1.5;">"""
@@ -414,7 +420,7 @@ if cliente is not None and codigo_int is not None:
                 pdf = ReciboPDF()
                 
                 pdf.add_page()
-                agora = datetime.now()
+                agora = agora_br()
                 data_hora = agora.strftime("%d/%m/%Y %H:%M")
                 id_recibo = agora.strftime("%y%m%d%H%M%S") 
                 pdf.criar_via('VIA CLIENTE', cliente, id_recibo, data_hora, filial_selecionada, tipo_display_selecionado)
