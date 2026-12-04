@@ -12,7 +12,7 @@ from email.mime.text import MIMEText
 from email.mime.image import MIMEImage
 from email import encoders
 
-st.set_page_config(page_title="Emissão Rápida", layout="centered")
+st.set_page_config(page_title="Emissão Rápida - Displays", layout="centered")
 
 TZ_BR = ZoneInfo("America/Sao_Paulo")
 
@@ -71,6 +71,7 @@ MEUS_EMAILS = [
 ]
 
 ARQUIVO_JSON_DISPLAYS = "displays.json"
+ARQUIVO_JSON_SAIDAS = "saidas_displays.json"
 ARQUIVO_TXT_LEGADO = "displays.txt"
 DISPLAYS_NO_CODIGO = ["DISPLAY MINI CLIENTES - FILHOTES", "DISPLAY SLIM WET"]
 
@@ -81,11 +82,12 @@ def carregar_planilha():
     df.columns = df.columns.str.strip() 
     return df
 
-def _estrutura_padrao_item(nome, saldo_inicial=0, filial_inicial=None, imagem=None):
+def _estrutura_padrao_item(nome, codigo_royal="", saldo_inicial=0, filial_inicial=None, imagem=None):
     saldos = {filial: 0 for filial in TODAS_FILIAIS}
     if filial_inicial in saldos:
         saldos[filial_inicial] = int(saldo_inicial)
     return {
+        "codigo_royal": str(codigo_royal or "").strip().upper(),
         "nome": nome.strip().upper(),
         "imagem": imagem,
         "saldos_por_filial": saldos
@@ -100,6 +102,7 @@ def _normalizar_dados_json(dados):
             normalizados.append(_estrutura_padrao_item(item))
         elif isinstance(item, dict) and item.get("nome"):
             nome = str(item["nome"]).strip().upper()
+            codigo_royal = str(item.get("codigo_royal", "") or "").strip().upper()
             saldos_originais = item.get("saldos_por_filial", {})
             saldos = {}
             for filial in TODAS_FILIAIS:
@@ -112,6 +115,7 @@ def _normalizar_dados_json(dados):
             if nome == "DISPLAY MINI CLIENTES - FILHOTES" and not imagem:
                 imagem = "display.png"
             normalizados.append({
+                "codigo_royal": codigo_royal,
                 "nome": nome,
                 "imagem": imagem,
                 "saldos_por_filial": saldos
@@ -160,31 +164,89 @@ def carregar_e_sincronizar_displays():
 
     return dados
 
-def upsert_display_json(nome_display, filial, saldo):
+def upsert_display_json(codigo_royal, nome_display, filial, saldo):
     dados = carregar_e_sincronizar_displays()
     nome_upper = nome_display.strip().upper()
+    royal_upper = str(codigo_royal or "").strip().upper()
     saldo_int = int(saldo)
 
     for item in dados:
         if item["nome"] == nome_upper:
+            if royal_upper:
+                item["codigo_royal"] = royal_upper
             item["saldos_por_filial"][filial] = saldo_int
             salvar_displays_json(dados)
             return "atualizado"
 
     img = "display.png" if nome_upper == "DISPLAY MINI CLIENTES - FILHOTES" else None
-    dados.append(_estrutura_padrao_item(nome_upper, saldo_inicial=saldo_int, filial_inicial=filial, imagem=img))
+    dados.append(_estrutura_padrao_item(
+        nome_upper,
+        codigo_royal=royal_upper,
+        saldo_inicial=saldo_int,
+        filial_inicial=filial,
+        imagem=img
+    ))
     salvar_displays_json(dados)
     return "criado"
 
-def obter_saldo_display(dados_displays, nome_display, filial):
+def atualizar_estoque_existente(nome_display, filial, novo_saldo=None, acrescimo=None, novo_codigo_royal=None):
+    dados = carregar_e_sincronizar_displays()
+    for item in dados:
+        if item["nome"] == nome_display:
+            if novo_codigo_royal is not None and novo_codigo_royal.strip():
+                item["codigo_royal"] = novo_codigo_royal.strip().upper()
+            saldo_atual = int(item["saldos_por_filial"].get(filial, 0))
+            if acrescimo is not None:
+                item["saldos_por_filial"][filial] = max(0, saldo_atual + int(acrescimo))
+            elif novo_saldo is not None:
+                item["saldos_por_filial"][filial] = max(0, int(novo_saldo))
+            salvar_displays_json(dados)
+            return True
+    return False
+
+def baixar_saldo_display(nome_display, filial, qtd=1):
+    dados = carregar_e_sincronizar_displays()
+    for item in dados:
+        if item["nome"] == nome_display:
+            saldo_atual = int(item["saldos_por_filial"].get(filial, 0))
+            item["saldos_por_filial"][filial] = max(0, saldo_atual - int(qtd))
+            salvar_displays_json(dados)
+            return item["saldos_por_filial"][filial]
+    return 0
+
+def obter_item_display(dados_displays, nome_display):
     for item in dados_displays:
         if item["nome"] == nome_display:
-            return int(item.get("saldos_por_filial", {}).get(filial, 0))
+            return item
+    return None
+
+def obter_saldo_display(dados_displays, nome_display, filial):
+    item = obter_item_display(dados_displays, nome_display)
+    if item:
+        return int(item.get("saldos_por_filial", {}).get(filial, 0))
     return 0
+
+def carregar_saidas_json():
+    if not os.path.exists(ARQUIVO_JSON_SAIDAS):
+        with open(ARQUIVO_JSON_SAIDAS, "w", encoding="utf-8") as f:
+            json.dump([], f, ensure_ascii=False, indent=2)
+        return []
+    try:
+        with open(ARQUIVO_JSON_SAIDAS, "r", encoding="utf-8") as f:
+            dados = json.load(f)
+        return dados if isinstance(dados, list) else []
+    except Exception:
+        return []
+
+def registrar_saida_json(registro):
+    saidas = carregar_saidas_json()
+    saidas.append(registro)
+    with open(ARQUIVO_JSON_SAIDAS, "w", encoding="utf-8") as f:
+        json.dump(saidas, f, ensure_ascii=False, indent=2)
 
 
 # --- FUNÇÃO DE ENVIO DE E-MAIL ---
-def enviar_email_gmail(destinatarios, cc_list, assunto, nome_cliente, codigo_cliente, endereco_completo, caminho_pdf, tipo_display, observacao="", is_test=False):
+def enviar_email_gmail(destinatarios, cc_list, assunto, nome_cliente, codigo_cliente, endereco_completo, caminho_pdf, tipo_display, quantidade=1, codigo_royal="", observacao="", is_test=False):
     try:
         remetente = st.secrets["EMAIL_REMETENTE"]
         senha = st.secrets["SENHA_REMETENTE"]
@@ -216,13 +278,16 @@ def enviar_email_gmail(destinatarios, cc_list, assunto, nome_cliente, codigo_cli
             </div>
             """
             
+        info_royal = f" (Cód. Royal: <b>{codigo_royal}</b>)" if codigo_royal else ""
+        texto_qtd = f"<b>{quantidade}x {tipo_display.lower()}</b>" if quantidade > 1 else f"o <b>{tipo_display.lower()}</b>"
+        
         html += f"""
             <p>
               {saudacao},<br><br>
               Por favor, quando possível, vai ter um pedido para este cliente:<br>
               <b>{codigo_cliente} - {nome_cliente}</b><br>
               <b>Endereço de Entrega:</b> {endereco_completo}<br><br>
-              Poderia enviar o <b>{tipo_display.lower()}</b> com a carga por favor?<br><br>
+              Poderia enviar {texto_qtd}{info_royal} com a carga por favor?<br><br>
         """
         
         if observacao.strip():
@@ -274,7 +339,7 @@ def enviar_email_gmail(destinatarios, cc_list, assunto, nome_cliente, codigo_cli
 
 # --- 2. GERADOR DO PDF ---
 class ReciboPDF(FPDF):
-    def criar_via(self, via, cliente, id_recibo, data_hora, filial, tipo_display):
+    def criar_via(self, via, cliente, id_recibo, data_hora, filial, tipo_display, quantidade=1, codigo_royal=""):
         y_start = self.get_y()
         
         caminho_logo = None
@@ -354,8 +419,10 @@ class ReciboPDF(FPDF):
         self.set_x(10)
         self.set_font('Arial', 'B', 10)
         
-        self.cell(160, 10, f' {tipo_display}', border=1)
-        self.cell(30, 10, '1', border=1, ln=1, align='C')
+        royal_txt = f" [{codigo_royal}]" if codigo_royal else ""
+        descricao_item = f" {tipo_display}{royal_txt}".encode('latin-1', 'replace').decode('latin-1')
+        self.cell(160, 10, descricao_item, border=1)
+        self.cell(30, 10, f'{int(quantidade)}', border=1, ln=1, align='C')
         
         self.ln(25)
             
@@ -390,26 +457,104 @@ except FileNotFoundError:
 dados_displays = carregar_e_sincronizar_displays()
 lista_displays = [item["nome"] for item in dados_displays]
 
-# --- ÁREA DE CADASTRO / ATUALIZAÇÃO DE DISPLAYS NO JSON ---
-with st.expander("📋 Cadastrar / Atualizar Display no JSON (Nome, Filial e Saldo)"):
-    c_nome, c_filial, c_saldo = st.columns([2, 2, 1])
-    with c_nome:
-        novo_display_input = st.text_input("Nome do material/display:", placeholder="Ex: DISPLAY NOVO MODELO", key="novo_display_json")
-    with c_filial:
-        filial_cadastro = st.selectbox("Filial:", TODAS_FILIAIS, key="filial_display_json")
-    with c_saldo:
-        saldo_cadastro = st.number_input("Saldo:", min_value=0, step=1, value=0, key="saldo_display_json")
+# --- CADASTRAR NOVO DISPLAY OU ATUALIZAR ESTOQUE DE DISPLAY EXISTENTE ---
+with st.expander("📋 Cadastrar Display ou Atualizar Estoque (Código Royal, Nome, Filial e Saldo)"):
+    aba_cad, aba_est = st.tabs(["➕ Novo / Salvar Display", "🔄 Atualizar Estoque Existente"])
 
-    if st.button("💾 Salvar no displays.json", use_container_width=True):
-        if novo_display_input.strip():
-            status = upsert_display_json(novo_display_input, filial_cadastro, saldo_cadastro)
-            if status == "criado":
-                st.success(f"Display cadastrado em {filial_cadastro} com saldo {int(saldo_cadastro)}!")
+    with aba_cad:
+        c1, c2 = st.columns([1, 2])
+        with c1:
+            royal_cad = st.text_input("Código Royal:", placeholder="Ex: 10452", key="royal_cad_json")
+        with c2:
+            novo_display_input = st.text_input("Nome do material/display:", placeholder="Ex: DISPLAY NOVO MODELO", key="novo_display_json")
+
+        c3, c4 = st.columns([2, 1])
+        with c3:
+            filial_cadastro = st.selectbox("Filial:", TODAS_FILIAIS, key="filial_display_json")
+        with c4:
+            saldo_cadastro = st.number_input("Saldo:", min_value=0, step=1, value=0, key="saldo_display_json")
+
+        if st.button("💾 Salvar no displays.json", use_container_width=True):
+            if novo_display_input.strip():
+                status = upsert_display_json(royal_cad, novo_display_input, filial_cadastro, saldo_cadastro)
+                if status == "criado":
+                    st.success(f"Display cadastrado em {filial_cadastro} com saldo {int(saldo_cadastro)}!")
+                else:
+                    st.success(f"Display atualizado em {filial_cadastro} com saldo {int(saldo_cadastro)}!")
+                st.rerun()
             else:
-                st.success(f"Saldo de {filial_cadastro} atualizado para {int(saldo_cadastro)}!")
-            st.rerun()
+                st.warning("Digite o nome do material/display.")
+
+    with aba_est:
+        if not lista_displays:
+            st.info("Nenhum display cadastrado ainda.")
         else:
-            st.warning("Digite o nome do material/display.")
+            disp_existente = st.selectbox("Escolha o display já cadastrado:", lista_displays, key="disp_est_sel")
+            item_atual = obter_item_display(dados_displays, disp_existente)
+            royal_atual = item_atual.get("codigo_royal", "") if item_atual else ""
+
+            filial_est = st.selectbox("Filial para atualizar:", TODAS_FILIAIS, key="filial_est_sel")
+            saldo_atual_est = obter_saldo_display(dados_displays, disp_existente, filial_est)
+            st.info(f"**Código Royal atual:** {royal_atual or 'Não informado'}  |  **Saldo atual em {filial_est}:** {saldo_atual_est}")
+
+            royal_edit = st.text_input("Código Royal (opcional — deixe em branco para manter):", value=royal_atual, key="royal_est_edit")
+            tipo_ajuste = st.radio("Como deseja atualizar o saldo?", ["Somar entrada (+)", "Definir saldo exato (=)"], horizontal=True, key="tipo_ajuste_est")
+
+            if tipo_ajuste == "Somar entrada (+)":
+                qtd_entrada = st.number_input("Quantidade de entrada:", min_value=0, step=1, value=0, key="qtd_entrada_est")
+                novo_saldo_previsto = saldo_atual_est + int(qtd_entrada)
+            else:
+                novo_saldo_previsto = st.number_input("Novo saldo exato:", min_value=0, step=1, value=saldo_atual_est, key="novo_saldo_exato_est")
+
+            confirmar_ajuste = st.checkbox("Confirmo a atualização do estoque no displays.json", key="conf_ajuste_est")
+            if st.button("🔄 Atualizar Estoque", use_container_width=True):
+                if not confirmar_ajuste:
+                    st.warning("Marque a caixa de confirmação antes de atualizar o estoque.")
+                else:
+                    atualizar_estoque_existente(
+                        nome_display=disp_existente,
+                        filial=filial_est,
+                        novo_saldo=int(novo_saldo_previsto),
+                        novo_codigo_royal=royal_edit
+                    )
+                    st.success(f"Estoque de '{disp_existente}' em {filial_est} atualizado para {int(novo_saldo_previsto)}!")
+                    st.rerun()
+
+# --- CONSULTA DO QUE JÁ SAIU (A PARTIR DE HOJE) ---
+with st.expander("📊 Consultar Saídas de Displays (A partir de hoje)"):
+    saidas = carregar_saidas_json()
+    if not saidas:
+        st.info("Nenhuma saída real registrada a partir de hoje ainda.")
+    else:
+        df_saidas = pd.DataFrame(saidas)
+
+        f1, f2 = st.columns(2)
+        with f1:
+            filtro_filial = st.selectbox("Filtrar por Filial:", ["Todas"] + TODAS_FILIAIS, key="filtro_saida_filial")
+        with f2:
+            filtro_display = st.selectbox("Filtrar por Display:", ["Todos"] + sorted(df_saidas["display"].dropna().unique().tolist()), key="filtro_saida_display")
+
+        busca_texto = st.text_input("Buscar por Cód. Royal, Cliente ou ID do Recibo:", placeholder="Ex: 17129 ou PET MANIA", key="busca_saida_texto").strip().lower()
+
+        df_filtrado = df_saidas.copy()
+        if filtro_filial != "Todas":
+            df_filtrado = df_filtrado[df_filtrado["filial"] == filtro_filial]
+        if filtro_display != "Todos":
+            df_filtrado = df_filtrado[df_filtrado["display"] == filtro_display]
+        if busca_texto:
+            mask_s = (
+                df_filtrado.get("codigo_royal", pd.Series("", index=df_filtrado.index)).astype(str).str.lower().str.contains(busca_texto, na=False)
+                | df_filtrado.get("nome_cliente", pd.Series("", index=df_filtrado.index)).astype(str).str.lower().str.contains(busca_texto, na=False)
+                | df_filtrado.get("codigo_cliente", pd.Series("", index=df_filtrado.index)).astype(str).str.lower().str.contains(busca_texto, na=False)
+                | df_filtrado.get("id_recibo", pd.Series("", index=df_filtrado.index)).astype(str).str.lower().str.contains(busca_texto, na=False)
+            )
+            df_filtrado = df_filtrado[mask_s]
+
+        total_qtd_saiu = int(df_filtrado["quantidade"].sum()) if not df_filtrado.empty and "quantidade" in df_filtrado.columns else 0
+        st.caption(f"Registros encontrados: **{len(df_filtrado)}**  |  Total de unidades que saíram: **{total_qtd_saiu}**")
+
+        colunas_exibir = [c for c in ["data_hora", "id_recibo", "codigo_royal", "display", "quantidade", "filial", "codigo_cliente", "nome_cliente", "observacao"] if c in df_filtrado.columns]
+        st.dataframe(df_filtrado[colunas_exibir].iloc[::-1], use_container_width=True, hide_index=True)
 
 # --- SISTEMA DE BUSCA ---
 cliente = None
@@ -477,8 +622,15 @@ if cliente is not None and codigo_int is not None:
     filial_selecionada = st.selectbox("Selecione a Filial de Faturamento:", opcoes_filial)
 
     tipo_display_selecionado = st.radio("Selecione o material a enviar:", lista_displays)
+    item_sel = obter_item_display(dados_displays, tipo_display_selecionado)
+    codigo_royal_sel = item_sel.get("codigo_royal", "") if item_sel else ""
     saldo_atual_filial = obter_saldo_display(dados_displays, tipo_display_selecionado, filial_selecionada)
-    st.caption(f"Saldo atual em **{filial_selecionada}**: **{saldo_atual_filial}**")
+
+    st.caption(f"Cód. Royal: **{codigo_royal_sel or 'Não informado'}**  |  Saldo atual em **{filial_selecionada}**: **{saldo_atual_filial}**")
+
+    qtd_envio = st.number_input("Quantidade a enviar:", min_value=1, step=1, value=1, key="qtd_envio_display")
+    if saldo_atual_filial < int(qtd_envio):
+        alerta_aviso(f"⚠️ Saldo insuficiente em {filial_selecionada} (Saldo atual: {saldo_atual_filial} | Solicitado: {int(qtd_envio)}).")
     
     if tipo_display_selecionado == "DISPLAY MINI CLIENTES - FILHOTES" and not os.path.exists("display.png") and not os.path.exists("display.jpg"):
         alerta_aviso("⚠️ Imagem do display não encontrada. Suba um arquivo chamado 'display.png' no GitHub para resolver o e-mail.")
@@ -520,10 +672,10 @@ if cliente is not None and codigo_int is not None:
                 agora = agora_br()
                 data_hora = agora.strftime("%d/%m/%Y %H:%M")
                 id_recibo = agora.strftime("%y%m%d%H%M%S") 
-                pdf.criar_via('VIA CLIENTE', cliente, id_recibo, data_hora, filial_selecionada, tipo_display_selecionado)
+                pdf.criar_via('VIA CLIENTE', cliente, id_recibo, data_hora, filial_selecionada, tipo_display_selecionado, quantidade=int(qtd_envio), codigo_royal=codigo_royal_sel)
                 
                 pdf.add_page()
-                pdf.criar_via('VIA MINASSAL', cliente, id_recibo, data_hora, filial_selecionada, tipo_display_selecionado)
+                pdf.criar_via('VIA MINASSAL', cliente, id_recibo, data_hora, filial_selecionada, tipo_display_selecionado, quantidade=int(qtd_envio), codigo_royal=codigo_royal_sel)
                 
                 nome_arquivo = f"Recibo_{codigo_int}.pdf"
                 pdf.output(nome_arquivo)
@@ -541,14 +693,28 @@ if cliente is not None and codigo_int is not None:
                     endereco_completo=endereco_completo,
                     caminho_pdf=nome_arquivo, 
                     tipo_display=tipo_display_selecionado,
+                    quantidade=int(qtd_envio),
+                    codigo_royal=codigo_royal_sel,
                     observacao=observacao, 
                     is_test=is_test
                 )
                 
                 if sucesso:
                     if modo_envio == "🔒 Teste Fechado (Só para mim - com aviso)":
-                        alerta_sucesso("✅ TESTE FECHADO: Recibo gerado e e-mail enviado APENAS para os seus e-mails.")
+                        alerta_sucesso("✅ TESTE FECHADO: Recibo gerado e e-mail enviado APENAS para os seus e-mails (saldo não alterado).")
                     elif modo_envio == "📢 Teste para a Filial (Para a filial - com aviso de IGNORAR)":
-                        alerta_sucesso(f"✅ TESTE PARA A FILIAL: E-mail enviado para ({filial_selecionada}) com o AVISO DE TESTE no assunto e corpo.")
+                        alerta_sucesso(f"✅ TESTE PARA A FILIAL: E-mail enviado para ({filial_selecionada}) com o AVISO DE TESTE no assunto e corpo (saldo não alterado).")
                     else:
-                        alerta_sucesso(f"✅ ENVIO REAL CONCLUÍDO! Recibo e e-mail enviados valendo para a filial ({filial_selecionada}).")
+                        novo_saldo = baixar_saldo_display(tipo_display_selecionado, filial_selecionada, qtd=int(qtd_envio))
+                        registrar_saida_json({
+                            "data_hora": data_hora,
+                            "id_recibo": id_recibo,
+                            "codigo_royal": codigo_royal_sel,
+                            "display": tipo_display_selecionado,
+                            "quantidade": int(qtd_envio),
+                            "filial": filial_selecionada,
+                            "codigo_cliente": int(codigo_int),
+                            "nome_cliente": nome_formatado_cliente,
+                            "observacao": observacao.strip()
+                        })
+                        alerta_sucesso(f"✅ ENVIO REAL CONCLUÍDO! Saída de {int(qtd_envio)} un. registrada para ({filial_selecionada}). Novo saldo: {novo_saldo}.")
