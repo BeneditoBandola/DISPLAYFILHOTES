@@ -1,1 +1,13 @@
-[]
+[
+  {
+    "data_hora": "04/12/2026 16:30",
+    "id_recibo": "261204163000",
+    "codigo_royal": "",
+    "display": "DISPLAY MINI CLIENTES - FILHOTES",
+    "quantidade": 1,
+    "filial": "Juiz de Fora",
+    "codigo_cliente": 24126,
+    "nome_cliente": "AGROPATAS LTDA",
+    "observacao": "Favor enviar com o pedido este display, obrigado!"
+  }
+][]
