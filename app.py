@@ -20,27 +20,91 @@ TZ_BR = ZoneInfo("America/Sao_Paulo")
 def agora_br():
     return datetime.now(TZ_BR)
 
-# --- ESTILIZAÇÃO DO TEMA ---
+# --- ESTILIZAÇÃO DO TEMA (ALTO CONTRASTE, SEM "PRETO NO PRETO") ---
 st.markdown("""
     <style>
-    .stApp { background-color: #FFFFFF !important; }
-    h1, h2, h3, p, label, .stMarkdown * { color: #000000 !important; }
-    
-    div[data-baseweb="select"] > div, input, textarea {
-        background-color: #FFFFFF !important;
-        color: #000000 !important;
-        border: 1px solid #CCCCCC !important;
+    .stApp { background-color: #FFFFFF !important; color: #111111 !important; }
+    h1, h2, h3, h4, p, label, .stMarkdown, .stMarkdown p, .stMarkdown span, .stMarkdown li {
+        color: #111111 !important;
     }
-    
+
+    /* Inputs, selects e textareas */
+    div[data-baseweb="select"] > div,
+    div[data-baseweb="select"] span,
+    input,
+    textarea,
+    div[data-testid="stNumberInput"] input {
+        background-color: #FFFFFF !important;
+        color: #111111 !important;
+        border: 1px solid #BDBDBD !important;
+    }
+
     ul[data-baseweb="menu"] { background-color: #FFFFFF !important; }
-    li[data-baseweb="menu-item"], li[data-baseweb="menu-item"] * { color: #000000 !important; }
-    
-    div.stButton > button { background-color: #D32F2F !important; border: none !important; font-weight: bold; }
+    li[data-baseweb="menu-item"], li[data-baseweb="menu-item"] * {
+        color: #111111 !important;
+        background-color: #FFFFFF !important;
+    }
+
+    /* Botões principais */
+    div.stButton > button {
+        background-color: #D32F2F !important;
+        border: none !important;
+        font-weight: bold;
+    }
     div.stButton > button * { color: #FFFFFF !important; }
     div.stButton > button:hover { background-color: #B71C1C !important; }
-    div[data-testid="stCheckbox"] span { color: #000000 !important; font-weight: bold; }
-    
-    div[role="radiogroup"] label { color: #000000 !important; }
+
+    /* Checkboxes e radios */
+    div[data-testid="stCheckbox"] label,
+    div[data-testid="stCheckbox"] span,
+    div[role="radiogroup"] label,
+    div[role="radiogroup"] span {
+        color: #111111 !important;
+    }
+
+    /* Expander e abas */
+    div[data-testid="stExpander"] details,
+    div[data-testid="stExpander"] summary,
+    div[data-testid="stExpander"] summary * {
+        background-color: #F4F6F8 !important;
+        color: #111111 !important;
+    }
+
+    button[data-baseweb="tab"] {
+        background-color: #F4F6F8 !important;
+        color: #111111 !important;
+        border-radius: 6px 6px 0 0 !important;
+    }
+    button[data-baseweb="tab"][aria-selected="true"] {
+        background-color: #FFFFFF !important;
+        color: #D32F2F !important;
+        font-weight: bold !important;
+        border-bottom: 2px solid #D32F2F !important;
+    }
+
+    /* Caixas de alerta / info do Streamlit */
+    div[data-testid="stAlert"],
+    div[data-testid="stAlert"] * {
+        background-color: #EBF3FA !important;
+        color: #0D3B66 !important;
+    }
+
+    /* Área de upload de arquivo */
+    div[data-testid="stFileUploaderDropzone"] {
+        background-color: #F8F9FA !important;
+        border: 1px dashed #9E9E9E !important;
+        color: #111111 !important;
+    }
+    div[data-testid="stFileUploaderDropzone"] *,
+    div[data-testid="stFileUploaderDropzone"] small,
+    div[data-testid="stFileUploaderDropzone"] span {
+        color: #111111 !important;
+    }
+    div[data-testid="stFileUploaderDropzone"] button {
+        background-color: #FFFFFF !important;
+        color: #111111 !important;
+        border: 1px solid #9E9E9E !important;
+    }
     </style>
 """, unsafe_allow_html=True)
 
@@ -108,7 +172,6 @@ def _resolver_imagem_por_codigo_royal(codigo_royal):
                 if nome_sem_ext == codigo_limpo:
                     return caminho
 
-    # Caso o arquivo esteja na raiz com extensão diferente ou caixa mista
     for pasta in [".", PASTA_IMAGENS]:
         if os.path.isdir(pasta):
             for arq in os.listdir(pasta):
@@ -655,18 +718,31 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
 
             filial_est = st.selectbox("Filial para atualizar:", TODAS_FILIAIS, key="filial_est_sel")
             saldo_atual_est = obter_saldo_display(dados_displays, disp_existente, filial_est)
-            st.info(f"**Código Royal atual:** {royal_atual or 'Não informado'}  |  **Saldo atual em {filial_est}:** **{saldo_atual_est}**")
 
-            royal_edit = st.text_input("Código Royal:", value=royal_atual, key="royal_est_edit")
+            royal_key = f"royal_est_edit_{_slug_arquivo(disp_existente)}"
+            if royal_key not in st.session_state:
+                st.session_state[royal_key] = royal_atual
+
+            royal_edit = st.text_input("Código Royal:", key=royal_key)
             royal_para_busca = royal_edit.strip().upper() or royal_atual
             img_atual = _resolver_imagem_por_codigo_royal(royal_para_busca)
 
-            if img_atual and os.path.exists(img_atual):
-                st.image(img_atual, caption=f"Imagem encontrada ({img_atual})", width=160)
-            else:
-                st.caption(f"Nenhuma imagem encontrada com o nome exato '{royal_para_busca or 'sem código'}' (.png/.jpg/.jpeg).")
+            col_res, col_img = st.columns([2, 1])
+            with col_res:
+                st.markdown(
+                    f'<div style="background-color: #EEF4FA; border: 1px solid #BFD4EA; border-radius: 6px; padding: 10px 12px; color: #0D3B66; margin-bottom: 10px;">'
+                    f'<b>Código Royal atual:</b> {royal_atual or "Não informado"}<br>'
+                    f'<b>Saldo atual em {filial_est}:</b> {saldo_atual_est}'
+                    f'</div>',
+                    unsafe_allow_html=True
+                )
+            with col_img:
+                if img_atual and os.path.exists(img_atual):
+                    st.image(img_atual, caption=f"Imagem: {os.path.basename(img_atual)}", width=130)
+                else:
+                    st.caption(f"Sem foto exata para `{royal_para_busca or 'sem código'}`.")
 
-            foto_edit = st.file_uploader("Upload de foto (salva com o nome exato do Código Royal):", type=["png", "jpg", "jpeg"], key="foto_est_edit")
+            foto_edit = st.file_uploader("Upload de foto (salva com o nome exato do Código Royal):", type=["png", "jpg", "jpeg"], key=f"foto_est_edit_{_slug_arquivo(disp_existente)}")
             tipo_ajuste = st.radio("Como deseja atualizar o saldo?", ["Somar entrada (+)", "Definir saldo exato (=)"], horizontal=True, key="tipo_ajuste_est")
 
             if tipo_ajuste == "Somar entrada (+)":
