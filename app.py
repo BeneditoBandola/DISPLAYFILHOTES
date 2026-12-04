@@ -3,6 +3,7 @@ import pandas as pd
 from fpdf import FPDF
 from datetime import datetime
 from zoneinfo import ZoneInfo
+import json
 import os
 import smtplib
 from email.mime.multipart import MIMEMultipart
@@ -62,35 +63,125 @@ EMAILS_FILIAIS = {
     "Juiz de Fora": ["faturamentojf@minassal.com.br"]
 }
 
+TODAS_FILIAIS = list(EMAILS_FILIAIS.keys())
+
 MEUS_EMAILS = [
     "beneditobandola@gmail.com",
     "benedito.bandola@minassal.com.br"
 ]
 
-ARQUIVO_DISPLAYS = "displays.txt"
+ARQUIVO_JSON_DISPLAYS = "displays.json"
+ARQUIVO_TXT_LEGADO = "displays.txt"
+DISPLAYS_NO_CODIGO = ["DISPLAY MINI CLIENTES - FILHOTES", "DISPLAY SLIM WET"]
 
-# --- FUNÇÕES DE CARREGAMENTO ---
+# --- FUNÇÕES DE CARREGAMENTO E PERSISTÊNCIA (JSON + MIGRAÇÃO) ---
 @st.cache_data
 def carregar_planilha():
     df = pd.read_csv("clientes base atualizado 14112026.csv", sep=None, engine='python', encoding='utf-8-sig')
     df.columns = df.columns.str.strip() 
     return df
 
-def carregar_displays():
-    displays_padrao = ["DISPLAY MINI CLIENTES - FILHOTES", "DISPLAY SLIM WET"]
-    if not os.path.exists(ARQUIVO_DISPLAYS):
-        # Cria o arquivo com os padrões se não existir
-        with open(ARQUIVO_DISPLAYS, "w", encoding="utf-8") as f:
-            f.write("\n".join(displays_padrao))
-        return displays_padrao
-    
-    # Lê o arquivo
-    with open(ARQUIVO_DISPLAYS, "r", encoding="utf-8") as f:
-        return [linha.strip() for linha in f.readlines() if linha.strip()]
+def _estrutura_padrao_item(nome, saldo_inicial=0, filial_inicial=None, imagem=None):
+    saldos = {filial: 0 for filial in TODAS_FILIAIS}
+    if filial_inicial in saldos:
+        saldos[filial_inicial] = int(saldo_inicial)
+    return {
+        "nome": nome.strip().upper(),
+        "imagem": imagem,
+        "saldos_por_filial": saldos
+    }
 
-def salvar_novo_display(novo_display):
-    with open(ARQUIVO_DISPLAYS, "a", encoding="utf-8") as f:
-        f.write(f"\n{novo_display.strip().upper()}")
+def _normalizar_dados_json(dados):
+    if not isinstance(dados, list):
+        dados = []
+    normalizados = []
+    for item in dados:
+        if isinstance(item, str):
+            normalizados.append(_estrutura_padrao_item(item))
+        elif isinstance(item, dict) and item.get("nome"):
+            nome = str(item["nome"]).strip().upper()
+            saldos_originais = item.get("saldos_por_filial", {})
+            saldos = {}
+            for filial in TODAS_FILIAIS:
+                val = saldos_originais.get(filial, 0)
+                try:
+                    saldos[filial] = int(val)
+                except (ValueError, TypeError):
+                    saldos[filial] = 0
+            imagem = item.get("imagem")
+            if nome == "DISPLAY MINI CLIENTES - FILHOTES" and not imagem:
+                imagem = "display.png"
+            normalizados.append({
+                "nome": nome,
+                "imagem": imagem,
+                "saldos_por_filial": saldos
+            })
+    return normalizados
+
+def salvar_displays_json(dados):
+    with open(ARQUIVO_JSON_DISPLAYS, "w", encoding="utf-8") as f:
+        json.dump(dados, f, ensure_ascii=False, indent=2)
+
+def carregar_e_sincronizar_displays():
+    if os.path.exists(ARQUIVO_JSON_DISPLAYS):
+        try:
+            with open(ARQUIVO_JSON_DISPLAYS, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            dados = _normalizar_dados_json(raw)
+        except Exception:
+            dados = []
+    else:
+        dados = []
+
+    nomes_existentes = {item["nome"] for item in dados}
+    alterado = not os.path.exists(ARQUIVO_JSON_DISPLAYS)
+
+    # 1. Garante itens fixos que estavam no código
+    for nome_fixo in DISPLAYS_NO_CODIGO:
+        nome_upper = nome_fixo.strip().upper()
+        if nome_upper not in nomes_existentes:
+            img = "display.png" if nome_upper == "DISPLAY MINI CLIENTES - FILHOTES" else None
+            dados.append(_estrutura_padrao_item(nome_upper, imagem=img))
+            nomes_existentes.add(nome_upper)
+            alterado = True
+
+    # 2. Transfere itens que existiam no arquivo antigo displays.txt (se houver)
+    if os.path.exists(ARQUIVO_TXT_LEGADO):
+        with open(ARQUIVO_TXT_LEGADO, "r", encoding="utf-8") as f:
+            for linha in f:
+                nome_txt = linha.strip().upper()
+                if nome_txt and nome_txt not in nomes_existentes:
+                    dados.append(_estrutura_padrao_item(nome_txt))
+                    nomes_existentes.add(nome_txt)
+                    alterado = True
+
+    if alterado:
+        salvar_displays_json(dados)
+
+    return dados
+
+def upsert_display_json(nome_display, filial, saldo):
+    dados = carregar_e_sincronizar_displays()
+    nome_upper = nome_display.strip().upper()
+    saldo_int = int(saldo)
+
+    for item in dados:
+        if item["nome"] == nome_upper:
+            item["saldos_por_filial"][filial] = saldo_int
+            salvar_displays_json(dados)
+            return "atualizado"
+
+    img = "display.png" if nome_upper == "DISPLAY MINI CLIENTES - FILHOTES" else None
+    dados.append(_estrutura_padrao_item(nome_upper, saldo_inicial=saldo_int, filial_inicial=filial, imagem=img))
+    salvar_displays_json(dados)
+    return "criado"
+
+def obter_saldo_display(dados_displays, nome_display, filial):
+    for item in dados_displays:
+        if item["nome"] == nome_display:
+            return int(item.get("saldos_por_filial", {}).get(filial, 0))
+    return 0
+
 
 # --- FUNÇÃO DE ENVIO DE E-MAIL ---
 def enviar_email_gmail(destinatarios, cc_list, assunto, nome_cliente, codigo_cliente, endereco_completo, caminho_pdf, tipo_display, observacao="", is_test=False):
@@ -296,6 +387,30 @@ except FileNotFoundError:
     alerta_erro("❌ O arquivo de clientes não foi encontrado.")
     st.stop()
 
+dados_displays = carregar_e_sincronizar_displays()
+lista_displays = [item["nome"] for item in dados_displays]
+
+# --- ÁREA DE CADASTRO / ATUALIZAÇÃO DE DISPLAYS NO JSON ---
+with st.expander("📋 Cadastrar / Atualizar Display no JSON (Nome, Filial e Saldo)"):
+    c_nome, c_filial, c_saldo = st.columns([2, 2, 1])
+    with c_nome:
+        novo_display_input = st.text_input("Nome do material/display:", placeholder="Ex: DISPLAY NOVO MODELO", key="novo_display_json")
+    with c_filial:
+        filial_cadastro = st.selectbox("Filial:", TODAS_FILIAIS, key="filial_display_json")
+    with c_saldo:
+        saldo_cadastro = st.number_input("Saldo:", min_value=0, step=1, value=0, key="saldo_display_json")
+
+    if st.button("💾 Salvar no displays.json", use_container_width=True):
+        if novo_display_input.strip():
+            status = upsert_display_json(novo_display_input, filial_cadastro, saldo_cadastro)
+            if status == "criado":
+                st.success(f"Display cadastrado em {filial_cadastro} com saldo {int(saldo_cadastro)}!")
+            else:
+                st.success(f"Saldo de {filial_cadastro} atualizado para {int(saldo_cadastro)}!")
+            st.rerun()
+        else:
+            st.warning("Digite o nome do material/display.")
+
 # --- SISTEMA DE BUSCA ---
 cliente = None
 codigo_int = None
@@ -352,39 +467,21 @@ if cliente is not None and codigo_int is not None:
 
     st.subheader("2. Detalhes do Envio")
     
-    # --- ÁREA DE CADASTRO E SELEÇÃO DE DISPLAYS ---
-    lista_displays = carregar_displays()
-    
-    st.markdown("**Cadastrar Novo Material**")
-    col1, col2 = st.columns([3, 1])
-    with col1:
-        novo_display_input = st.text_input("Nome do novo display/material:", label_visibility="collapsed", placeholder="Ex: DISPLAY NOVO MODELO", key="novo_display")
-    with col2:
-        if st.button("➕ Cadastrar", use_container_width=True):
-            if novo_display_input:
-                if novo_display_input.upper() not in lista_displays:
-                    salvar_novo_display(novo_display_input)
-                    st.success("Cadastrado com sucesso!")
-                    st.rerun() # Atualiza a tela para mostrar o novo item
-                else:
-                    st.warning("Este item já existe!")
-            else:
-                st.warning("Digite um nome!")
-
-    # Seletor dinâmico lendo da lista atualizada
-    tipo_display_selecionado = st.radio("Selecione o material a enviar:", lista_displays)
-    
-    if tipo_display_selecionado == "DISPLAY MINI CLIENTES - FILHOTES" and not os.path.exists("display.png") and not os.path.exists("display.jpg"):
-        alerta_aviso("⚠️ Imagem do display não encontrada. Suba um arquivo chamado 'display.png' no GitHub para resolver o e-mail.")
-
     if uf_cliente == 'MG':
         opcoes_filial = ["Juiz de Fora", "Poços de Caldas"]
     elif uf_cliente == 'SP':
         opcoes_filial = ["São João da Boa Vista", "São José do Rio Preto"]
     else:
-        opcoes_filial = list(EMAILS_FILIAIS.keys())
+        opcoes_filial = TODAS_FILIAIS
 
     filial_selecionada = st.selectbox("Selecione a Filial de Faturamento:", opcoes_filial)
+
+    tipo_display_selecionado = st.radio("Selecione o material a enviar:", lista_displays)
+    saldo_atual_filial = obter_saldo_display(dados_displays, tipo_display_selecionado, filial_selecionada)
+    st.caption(f"Saldo atual em **{filial_selecionada}**: **{saldo_atual_filial}**")
+    
+    if tipo_display_selecionado == "DISPLAY MINI CLIENTES - FILHOTES" and not os.path.exists("display.png") and not os.path.exists("display.jpg"):
+        alerta_aviso("⚠️ Imagem do display não encontrada. Suba um arquivo chamado 'display.png' no GitHub para resolver o e-mail.")
     
     observacao = st.text_input("📝 Observações para a logística (Opcional):", placeholder="Ex: Entregar apenas no período da tarde")
     
