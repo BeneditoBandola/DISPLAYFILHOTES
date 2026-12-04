@@ -457,8 +457,11 @@ except FileNotFoundError:
 dados_displays = carregar_e_sincronizar_displays()
 lista_displays = [item["nome"] for item in dados_displays]
 
+if "msg_estoque_atualizado" in st.session_state:
+    alerta_sucesso(st.session_state.pop("msg_estoque_atualizado"))
+
 # --- CADASTRAR NOVO DISPLAY OU ATUALIZAR ESTOQUE DE DISPLAY EXISTENTE ---
-with st.expander("📋 Cadastrar Display ou Atualizar Estoque (Código Royal, Nome, Filial e Saldo)"):
+with st.expander("📋 Cadastrar Display ou Atualizar Estoque (Código Royal, Nome, Filial e Saldo)", expanded="manter_expander_estoque" in st.session_state):
     aba_cad, aba_est = st.tabs(["➕ Novo / Salvar Display", "🔄 Atualizar Estoque Existente"])
 
     with aba_cad:
@@ -478,9 +481,10 @@ with st.expander("📋 Cadastrar Display ou Atualizar Estoque (Código Royal, No
             if novo_display_input.strip():
                 status = upsert_display_json(royal_cad, novo_display_input, filial_cadastro, saldo_cadastro)
                 if status == "criado":
-                    st.success(f"Display cadastrado em {filial_cadastro} com saldo {int(saldo_cadastro)}!")
+                    st.session_state["msg_estoque_atualizado"] = f"✅ Display cadastrado em {filial_cadastro} com saldo {int(saldo_cadastro)}!"
                 else:
-                    st.success(f"Display atualizado em {filial_cadastro} com saldo {int(saldo_cadastro)}!")
+                    st.session_state["msg_estoque_atualizado"] = f"✅ Display atualizado em {filial_cadastro} com saldo {int(saldo_cadastro)}!"
+                st.session_state["manter_expander_estoque"] = True
                 st.rerun()
             else:
                 st.warning("Digite o nome do material/display.")
@@ -495,7 +499,7 @@ with st.expander("📋 Cadastrar Display ou Atualizar Estoque (Código Royal, No
 
             filial_est = st.selectbox("Filial para atualizar:", TODAS_FILIAIS, key="filial_est_sel")
             saldo_atual_est = obter_saldo_display(dados_displays, disp_existente, filial_est)
-            st.info(f"**Código Royal atual:** {royal_atual or 'Não informado'}  |  **Saldo atual em {filial_est}:** {saldo_atual_est}")
+            st.info(f"**Código Royal atual:** {royal_atual or 'Não informado'}  |  **Saldo atual em {filial_est}:** **{saldo_atual_est}**")
 
             royal_edit = st.text_input("Código Royal (opcional — deixe em branco para manter):", value=royal_atual, key="royal_est_edit")
             tipo_ajuste = st.radio("Como deseja atualizar o saldo?", ["Somar entrada (+)", "Definir saldo exato (=)"], horizontal=True, key="tipo_ajuste_est")
@@ -505,6 +509,8 @@ with st.expander("📋 Cadastrar Display ou Atualizar Estoque (Código Royal, No
                 novo_saldo_previsto = saldo_atual_est + int(qtd_entrada)
             else:
                 novo_saldo_previsto = st.number_input("Novo saldo exato:", min_value=0, step=1, value=saldo_atual_est, key="novo_saldo_exato_est")
+
+            st.caption(f"Prévia após salvar: **{saldo_atual_est}** → **{int(novo_saldo_previsto)}** em **{filial_est}**")
 
             confirmar_ajuste = st.checkbox("Confirmo a atualização do estoque no displays.json", key="conf_ajuste_est")
             if st.button("🔄 Atualizar Estoque", use_container_width=True):
@@ -517,8 +523,15 @@ with st.expander("📋 Cadastrar Display ou Atualizar Estoque (Código Royal, No
                         novo_saldo=int(novo_saldo_previsto),
                         novo_codigo_royal=royal_edit
                     )
-                    st.success(f"Estoque de '{disp_existente}' em {filial_est} atualizado para {int(novo_saldo_previsto)}!")
+                    st.session_state["msg_estoque_atualizado"] = (
+                        f"✅ Estoque atualizado! '{disp_existente}' em {filial_est}: "
+                        f"{saldo_atual_est} → {int(novo_saldo_previsto)}."
+                    )
+                    st.session_state["manter_expander_estoque"] = True
                     st.rerun()
+
+if "manter_expander_estoque" in st.session_state:
+    del st.session_state["manter_expander_estoque"]
 
 # --- CONSULTA DO QUE JÁ SAIU (A PARTIR DE HOJE) ---
 with st.expander("📊 Consultar Saídas de Displays (A partir de hoje)"):
