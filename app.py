@@ -457,6 +457,24 @@ except FileNotFoundError:
 dados_displays = carregar_e_sincronizar_displays()
 lista_displays = [item["nome"] for item in dados_displays]
 
+with st.expander("🧪 Teste rápido de leitura dos arquivos JSON"):
+    st.write("Caminho atual:", os.getcwd())
+    st.write("displays.json existe?", os.path.exists(ARQUIVO_JSON_DISPLAYS))
+    if os.path.exists(ARQUIVO_JSON_DISPLAYS):
+        st.write(
+            "Última alteração displays.json:",
+            datetime.fromtimestamp(os.path.getmtime(ARQUIVO_JSON_DISPLAYS), TZ_BR).strftime("%d/%m/%Y %H:%M:%S")
+        )
+        st.json(dados_displays)
+
+    st.write("saidas_displays.json existe?", os.path.exists(ARQUIVO_JSON_SAIDAS))
+    if os.path.exists(ARQUIVO_JSON_SAIDAS):
+        st.write(
+            "Última alteração saidas_displays.json:",
+            datetime.fromtimestamp(os.path.getmtime(ARQUIVO_JSON_SAIDAS), TZ_BR).strftime("%d/%m/%Y %H:%M:%S")
+        )
+        st.json(carregar_saidas_json())
+
 if "msg_estoque_atualizado" in st.session_state:
     alerta_sucesso(st.session_state.pop("msg_estoque_atualizado"))
 
