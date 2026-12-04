@@ -648,6 +648,68 @@ class ReciboPDF(FPDF):
 # --- 3. INTERFACE ---
 st.title("📦 Emissão Rápida - Displays")
 
+tela_atual = st.radio(
+    "Tela:",
+    ["🚀 Emissão Rápida", "📊 Estoque e Saídas por Filial"],
+    horizontal=True,
+    key="tela_atual_radio"
+)
+st.divider()
+
+dados_displays = carregar_e_sincronizar_displays()
+lista_displays = [item["nome"] for item in dados_displays]
+presets_email = carregar_presets_json()
+saidas_atuais = carregar_saidas_json()
+
+# --- TELA EXCLUSIVA: ESTOQUE E SAÍDAS POR FILIAL ---
+if tela_atual == "📊 Estoque e Saídas por Filial":
+    st.subheader("📊 Estoque e Saídas por Filial")
+    filial_visao = st.selectbox("Selecione a Filial:", ["Todas"] + TODAS_FILIAIS, key="visao_filial_sel")
+
+    linhas_estoque = []
+    filiais_alvo = TODAS_FILIAIS if filial_visao == "Todas" else [filial_visao]
+    for item in dados_displays:
+        saldos = item.get("saldos_por_filial", {})
+        for fl in filiais_alvo:
+            linhas_estoque.append({
+                "Código Royal": item.get("codigo_royal", ""),
+                "Display": item.get("nome", ""),
+                "Filial": fl,
+                "Saldo Atual": int(saldos.get(fl, 0))
+            })
+
+    df_est_visao = pd.DataFrame(linhas_estoque)
+    total_estoque_visao = int(df_est_visao["Saldo Atual"].sum()) if not df_est_visao.empty else 0
+
+    st.markdown("### 📦 Estoque Atual")
+    st.caption(f"Filial: **{filial_visao}**  |  Total em estoque: **{total_estoque_visao}**")
+    if df_est_visao.empty:
+        st.info("Nenhum display cadastrado.")
+    else:
+        st.dataframe(df_est_visao, use_container_width=True, hide_index=True)
+
+    st.divider()
+    st.markdown("### 📤 Saídas Registradas")
+
+    if not saidas_atuais:
+        st.info("Nenhuma saída registrada.")
+    else:
+        df_saidas_visao = pd.DataFrame(saidas_atuais)
+        if filial_visao != "Todas" and "filial" in df_saidas_visao.columns:
+            df_saidas_visao = df_saidas_visao[df_saidas_visao["filial"] == filial_visao]
+
+        total_saidas_qtd = int(df_saidas_visao["quantidade"].sum()) if not df_saidas_visao.empty and "quantidade" in df_saidas_visao.columns else 0
+        st.caption(f"Filial: **{filial_visao}**  |  Registros de saída: **{len(df_saidas_visao)}**  |  Total que saiu: **{total_saidas_qtd}**")
+
+        if df_saidas_visao.empty:
+            st.info(f"Nenhuma saída registrada para {filial_visao}.")
+        else:
+            colunas_saidas = [c for c in ["data_hora", "id_recibo", "codigo_royal", "display", "quantidade", "filial", "codigo_cliente", "nome_cliente", "observacao"] if c in df_saidas_visao.columns]
+            st.dataframe(df_saidas_visao[colunas_saidas].iloc[::-1], use_container_width=True, hide_index=True)
+
+    st.stop()
+
+# --- TELA PRINCIPAL: EMISSÃO RÁPIDA ---
 if not os.path.exists("logo.png") and not os.path.exists("logo.jpg"):
     alerta_aviso("⚠️ O logotipo não foi encontrado no sistema. Suba um arquivo com o nome 'logo.png' ou 'logo.jpg' no GitHub para que ele apareça no PDF.")
 
@@ -656,11 +718,6 @@ try:
 except FileNotFoundError:
     alerta_erro("❌ O arquivo de clientes não foi encontrado.")
     st.stop()
-
-dados_displays = carregar_e_sincronizar_displays()
-lista_displays = [item["nome"] for item in dados_displays]
-presets_email = carregar_presets_json()
-saidas_atuais = carregar_saidas_json()
 
 # --- TESTE RÁPIDO DE LEITURA DOS ARQUIVOS JSON ---
 with st.expander("🧪 Teste rápido de leitura dos arquivos JSON"):
