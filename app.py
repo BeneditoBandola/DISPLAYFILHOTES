@@ -5,6 +5,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 import json
 import os
+import re
 import smtplib
 from email.mime.multipart import MIMEMultipart
 from email.mime.base import MIMEBase
@@ -39,7 +40,6 @@ st.markdown("""
     div.stButton > button:hover { background-color: #B71C1C !important; }
     div[data-testid="stCheckbox"] span { color: #000000 !important; font-weight: bold; }
     
-    /* Ajuste para botões de rádio (Opções de Busca) */
     div[role="radiogroup"] label { color: #000000 !important; }
     </style>
 """, unsafe_allow_html=True)
@@ -72,7 +72,9 @@ MEUS_EMAILS = [
 
 ARQUIVO_JSON_DISPLAYS = "displays.json"
 ARQUIVO_JSON_SAIDAS = "saidas_displays.json"
+ARQUIVO_JSON_PRESETS = "presets_email.json"
 ARQUIVO_TXT_LEGADO = "displays.txt"
+PASTA_IMAGENS = "imagens_displays"
 DISPLAYS_NO_CODIGO = ["DISPLAY MINI CLIENTES - FILHOTES", "DISPLAY SLIM WET"]
 
 # --- FUNÇÕES DE CARREGAMENTO E PERSISTÊNCIA (JSON + MIGRAÇÃO) ---
@@ -82,14 +84,28 @@ def carregar_planilha():
     df.columns = df.columns.str.strip() 
     return df
 
+def _slug_arquivo(texto):
+    limpo = re.sub(r"[^A-Za-z0-9_-]+", "_", str(texto).strip().lower()).strip("_")
+    return limpo or "display"
+
+def _resolver_imagem_display(nome, imagem_salva=None):
+    if imagem_salva and os.path.exists(imagem_salva):
+        return imagem_salva
+    if nome == "DISPLAY MINI CLIENTES - FILHOTES":
+        for cand in ["display.png", "display.jpg", os.path.join(PASTA_IMAGENS, "display.png")]:
+            if os.path.exists(cand):
+                return cand
+    return imagem_salva
+
 def _estrutura_padrao_item(nome, codigo_royal="", saldo_inicial=0, filial_inicial=None, imagem=None):
     saldos = {filial: 0 for filial in TODAS_FILIAIS}
     if filial_inicial in saldos:
         saldos[filial_inicial] = int(saldo_inicial)
+    img_final = _resolver_imagem_display(nome.strip().upper(), imagem)
     return {
         "codigo_royal": str(codigo_royal or "").strip().upper(),
         "nome": nome.strip().upper(),
-        "imagem": imagem,
+        "imagem": img_final,
         "saldos_por_filial": saldos
     }
 
@@ -111,9 +127,7 @@ def _normalizar_dados_json(dados):
                     saldos[filial] = int(val)
                 except (ValueError, TypeError):
                     saldos[filial] = 0
-            imagem = item.get("imagem")
-            if nome == "DISPLAY MINI CLIENTES - FILHOTES" and not imagem:
-                imagem = "display.png"
+            imagem = _resolver_imagem_display(nome, item.get("imagem"))
             normalizados.append({
                 "codigo_royal": codigo_royal,
                 "nome": nome,
@@ -125,6 +139,18 @@ def _normalizar_dados_json(dados):
 def salvar_displays_json(dados):
     with open(ARQUIVO_JSON_DISPLAYS, "w", encoding="utf-8") as f:
         json.dump(dados, f, ensure_ascii=False, indent=2)
+
+def salvar_imagem_upload(uploaded_file, nome_display):
+    if not uploaded_file:
+        return None
+    os.makedirs(PASTA_IMAGENS, exist_ok=True)
+    ext = os.path.splitext(uploaded_file.name)[1].lower()
+    if ext not in [".png", ".jpg", ".jpeg"]:
+        ext = ".png"
+    caminho = os.path.join(PASTA_IMAGENS, f"{_slug_arquivo(nome_display)}{ext}")
+    with open(caminho, "wb") as f:
+        f.write(uploaded_file.getbuffer())
+    return caminho
 
 def carregar_e_sincronizar_displays():
     if os.path.exists(ARQUIVO_JSON_DISPLAYS):
@@ -140,16 +166,14 @@ def carregar_e_sincronizar_displays():
     nomes_existentes = {item["nome"] for item in dados}
     alterado = not os.path.exists(ARQUIVO_JSON_DISPLAYS)
 
-    # 1. Garante itens fixos que estavam no código
     for nome_fixo in DISPLAYS_NO_CODIGO:
         nome_upper = nome_fixo.strip().upper()
         if nome_upper not in nomes_existentes:
-            img = "display.png" if nome_upper == "DISPLAY MINI CLIENTES - FILHOTES" else None
+            img = _resolver_imagem_display(nome_upper, "display.png" if nome_upper == "DISPLAY MINI CLIENTES - FILHOTES" else None)
             dados.append(_estrutura_padrao_item(nome_upper, imagem=img))
             nomes_existentes.add(nome_upper)
             alterado = True
 
-    # 2. Transfere itens que existiam no arquivo antigo displays.txt (se houver)
     if os.path.exists(ARQUIVO_TXT_LEGADO):
         with open(ARQUIVO_TXT_LEGADO, "r", encoding="utf-8") as f:
             for linha in f:
@@ -164,7 +188,7 @@ def carregar_e_sincronizar_displays():
 
     return dados
 
-def upsert_display_json(codigo_royal, nome_display, filial, saldo):
+def upsert_display_json(codigo_royal, nome_display, filial, saldo, caminho_imagem=None):
     dados = carregar_e_sincronizar_displays()
     nome_upper = nome_display.strip().upper()
     royal_upper = str(codigo_royal or "").strip().upper()
@@ -174,27 +198,31 @@ def upsert_display_json(codigo_royal, nome_display, filial, saldo):
         if item["nome"] == nome_upper:
             if royal_upper:
                 item["codigo_royal"] = royal_upper
+            if caminho_imagem:
+                item["imagem"] = caminho_imagem
             item["saldos_por_filial"][filial] = saldo_int
             salvar_displays_json(dados)
             return "atualizado"
 
-    img = "display.png" if nome_upper == "DISPLAY MINI CLIENTES - FILHOTES" else None
+    img_final = caminho_imagem or _resolver_imagem_display(nome_upper, None)
     dados.append(_estrutura_padrao_item(
         nome_upper,
         codigo_royal=royal_upper,
         saldo_inicial=saldo_int,
         filial_inicial=filial,
-        imagem=img
+        imagem=img_final
     ))
     salvar_displays_json(dados)
     return "criado"
 
-def atualizar_estoque_existente(nome_display, filial, novo_saldo=None, acrescimo=None, novo_codigo_royal=None):
+def atualizar_estoque_existente(nome_display, filial, novo_saldo=None, acrescimo=None, novo_codigo_royal=None, caminho_imagem=None):
     dados = carregar_e_sincronizar_displays()
     for item in dados:
         if item["nome"] == nome_display:
             if novo_codigo_royal is not None and novo_codigo_royal.strip():
                 item["codigo_royal"] = novo_codigo_royal.strip().upper()
+            if caminho_imagem:
+                item["imagem"] = caminho_imagem
             saldo_atual = int(item["saldos_por_filial"].get(filial, 0))
             if acrescimo is not None:
                 item["saldos_por_filial"][filial] = max(0, saldo_atual + int(acrescimo))
@@ -244,9 +272,136 @@ def registrar_saida_json(registro):
     with open(ARQUIVO_JSON_SAIDAS, "w", encoding="utf-8") as f:
         json.dump(saidas, f, ensure_ascii=False, indent=2)
 
+# --- PRESETS DE TEXTO DO E-MAIL ---
+def presets_padrao():
+    return [
+        {
+            "titulo": "Envio padrão com a carga",
+            "texto": (
+                "Por favor, quando possível, vai ter um pedido para este cliente:\n"
+                "<b>{codigo} - {cliente}</b>\n"
+                "<b>Endereço de Entrega:</b> {endereco}\n\n"
+                "Poderia enviar os itens abaixo com a carga por favor?\n"
+                "{itens}"
+            )
+        },
+        {
+            "titulo": "Envio urgente / prioridade na rota",
+            "texto": (
+                "Por favor, atenção especial para este cliente:\n"
+                "<b>{codigo} - {cliente}</b>\n"
+                "<b>Endereço de Entrega:</b> {endereco}\n\n"
+                "Solicitamos o envio prioritário dos materiais abaixo com a carga:\n"
+                "{itens}"
+            )
+        }
+    ]
+
+def carregar_presets_json():
+    if not os.path.exists(ARQUIVO_JSON_PRESETS):
+        padrao = presets_padrao()
+        salvar_presets_json(padrao)
+        return padrao
+    try:
+        with open(ARQUIVO_JSON_PRESETS, "r", encoding="utf-8") as f:
+            dados = json.load(f)
+        if isinstance(dados, list) and dados:
+            return [
+                {"titulo": str(p.get("titulo", "")).strip(), "texto": str(p.get("texto", ""))}
+                for p in dados if str(p.get("titulo", "")).strip()
+            ] or presets_padrao()
+        return presets_padrao()
+    except Exception:
+        return presets_padrao()
+
+def salvar_presets_json(presets):
+    with open(ARQUIVO_JSON_PRESETS, "w", encoding="utf-8") as f:
+        json.dump(presets, f, ensure_ascii=False, indent=2)
+
+def upsert_preset_json(titulo, texto):
+    presets = carregar_presets_json()
+    titulo_limpo = titulo.strip()
+    for p in presets:
+        if p["titulo"].lower() == titulo_limpo.lower():
+            p["titulo"] = titulo_limpo
+            p["texto"] = texto
+            salvar_presets_json(presets)
+            return "atualizado"
+    presets.append({"titulo": titulo_limpo, "texto": texto})
+    salvar_presets_json(presets)
+    return "criado"
+
+def montar_corpo_email(preset_texto, saudacao, nome_cliente, codigo_cliente, endereco_completo, filial, itens_solicitados, observacao="", is_test=False):
+    linhas_itens = []
+    for it in itens_solicitados:
+        royal_info = f" [Cód. Royal: <b>{it['codigo_royal']}</b>]" if it.get("codigo_royal") else ""
+        linhas_itens.append(f"• <b>{it['quantidade']}x</b> {it['nome']}{royal_info}")
+    bloco_itens_html = "<br>".join(linhas_itens)
+
+    corpo_custom = preset_texto or ""
+    substituicoes = {
+        "{saudacao}": saudacao,
+        "{cliente}": nome_cliente,
+        "{codigo}": str(codigo_cliente),
+        "{endereco}": endereco_completo,
+        "{filial}": filial,
+        "{itens}": bloco_itens_html,
+        "{observacao}": observacao.strip()
+    }
+    tem_marcador_itens = "{itens}" in corpo_custom
+    for chave, valor in substituicoes.items():
+        corpo_custom = corpo_custom.replace(chave, valor)
+
+    corpo_html = corpo_custom.replace("\n", "<br>")
+    if not tem_marcador_itens and bloco_itens_html:
+        corpo_html += f"<br><br><b>Materiais solicitados:</b><br>{bloco_itens_html}"
+
+    html = """<html><body style="font-family: Arial, sans-serif; color: #333; line-height: 1.5;">"""
+
+    if is_test:
+        html += """
+        <div style="background-color: #ffebee; border: 2px solid #b71c1c; padding: 15px; border-radius: 8px; text-align: center; margin-bottom: 20px;">
+            <h2 style="color: #b71c1c; margin: 0;">⚠️ TESTE DE SISTEMA ⚠️</h2>
+            <p style="color: #b71c1c; font-weight: bold; margin: 10px 0 0 0;">POR FAVOR, NÃO ENVIE NENHUM MATERIAL. ESTE É APENAS UM TESTE.</p>
+        </div>
+        """
+
+    if "{saudacao}" not in (preset_texto or ""):
+        html += f"<p>{saudacao},<br><br>{corpo_html}</p>"
+    else:
+        html += f"<p>{corpo_html}</p>"
+
+    if observacao.strip() and "{observacao}" not in (preset_texto or ""):
+        html += f"<p style='color: #D32F2F; font-weight: bold; border-left: 4px solid #D32F2F; padding-left: 10px;'>⚠️ Observação: {observacao.strip()}</p>"
+
+    html += "<p>Obrigado!</p>"
+
+    imagens_anexar = []
+    vistos_cid = set()
+    for idx, it in enumerate(itens_solicitados):
+        img_path = it.get("imagem")
+        if img_path and os.path.exists(img_path):
+            cid = f"img_item_{idx}_{_slug_arquivo(it['nome'])}"
+            if cid not in vistos_cid:
+                vistos_cid.add(cid)
+                imagens_anexar.append((cid, it["nome"], img_path))
+
+    if imagens_anexar:
+        html += "<br><p><b>Fotos dos materiais:</b></p>"
+        for cid, nome_it, _ in imagens_anexar:
+            html += (
+                f'<div style="margin-bottom: 10px;">'
+                f'<span style="font-size: 13px; font-weight: bold;">{nome_it}</span><br>'
+                f'<img src="cid:{cid}" style="max-width: 250px; border-radius: 8px; border: 1px solid #ccc;">'
+                f'</div>'
+            )
+
+    html += "</body></html>"
+    return html, imagens_anexar
+
 
 # --- FUNÇÃO DE ENVIO DE E-MAIL ---
-def enviar_email_gmail(destinatarios, cc_list, assunto, nome_cliente, codigo_cliente, endereco_completo, caminho_pdf, tipo_display, quantidade=1, codigo_royal="", observacao="", is_test=False):
+def enviar_email_gmail(destinatarios, cc_list, assunto, nome_cliente, codigo_cliente, endereco_completo, filial, caminho_pdf, itens_solicitados, preset_texto="", observacao="", is_test=False):
     try:
         remetente = st.secrets["EMAIL_REMETENTE"]
         senha = st.secrets["SENHA_REMETENTE"]
@@ -267,52 +422,24 @@ def enviar_email_gmail(destinatarios, cc_list, assunto, nome_cliente, codigo_cli
         
         hora_atual = agora_br().hour
         saudacao = "Bom dia" if hora_atual < 12 else ("Boa tarde" if hora_atual < 18 else "Boa noite")
-        
-        html = """<html><body style="font-family: Arial, sans-serif; color: #333; line-height: 1.5;">"""
-        
-        if is_test:
-            html += """
-            <div style="background-color: #ffebee; border: 2px solid #b71c1c; padding: 15px; border-radius: 8px; text-align: center; margin-bottom: 20px;">
-                <h2 style="color: #b71c1c; margin: 0;">⚠️ TESTE DE SISTEMA ⚠️</h2>
-                <p style="color: #b71c1c; font-weight: bold; margin: 10px 0 0 0;">POR FAVOR, NÃO ENVIE NENHUM MATERIAL. ESTE É APENAS UM TESTE.</p>
-            </div>
-            """
-            
-        info_royal = f" (Cód. Royal: <b>{codigo_royal}</b>)" if codigo_royal else ""
-        texto_qtd = f"<b>{quantidade}x {tipo_display.lower()}</b>" if quantidade > 1 else f"o <b>{tipo_display.lower()}</b>"
-        
-        html += f"""
-            <p>
-              {saudacao},<br><br>
-              Por favor, quando possível, vai ter um pedido para este cliente:<br>
-              <b>{codigo_cliente} - {nome_cliente}</b><br>
-              <b>Endereço de Entrega:</b> {endereco_completo}<br><br>
-              Poderia enviar {texto_qtd}{info_royal} com a carga por favor?<br><br>
-        """
-        
-        if observacao.strip():
-            html += f"<p style='color: #D32F2F; font-weight: bold; border-left: 4px solid #D32F2F; padding-left: 10px;'>⚠️ Observação: {observacao}</p><br>"
-            
-        html += "Obrigado!</p>"
-        
-        # A imagem será inserida SOMENTE se o display for o de Filhotes
-        imagem_path = None
-        if tipo_display == "DISPLAY MINI CLIENTES - FILHOTES":
-            if os.path.exists("display.png"):
-                imagem_path = "display.png"
-            elif os.path.exists("display.jpg"):
-                imagem_path = "display.jpg"
 
-        if imagem_path:
-            html += '<br><img src="cid:img_display" style="max-width: 250px; border-radius: 8px; border: 1px solid #ccc;"><br>'
-            
-        html += "</body></html>"
+        html, imagens_anexar = montar_corpo_email(
+            preset_texto=preset_texto,
+            saudacao=saudacao,
+            nome_cliente=nome_cliente,
+            codigo_cliente=codigo_cliente,
+            endereco_completo=endereco_completo,
+            filial=filial,
+            itens_solicitados=itens_solicitados,
+            observacao=observacao,
+            is_test=is_test
+        )
         msg_alt.attach(MIMEText(html, 'html'))
-        
-        if imagem_path:
-            with open(imagem_path, 'rb') as img_file:
+
+        for cid, _, img_path in imagens_anexar:
+            with open(img_path, 'rb') as img_file:
                 img_mime = MIMEImage(img_file.read())
-                img_mime.add_header('Content-ID', '<img_display>')
+                img_mime.add_header('Content-ID', f'<{cid}>')
                 img_mime.add_header('Content-Disposition', 'inline')
                 msg.attach(img_mime)
         
@@ -339,7 +466,7 @@ def enviar_email_gmail(destinatarios, cc_list, assunto, nome_cliente, codigo_cli
 
 # --- 2. GERADOR DO PDF ---
 class ReciboPDF(FPDF):
-    def criar_via(self, via, cliente, id_recibo, data_hora, filial, tipo_display, quantidade=1, codigo_royal=""):
+    def criar_via(self, via, cliente, id_recibo, data_hora, filial, itens_solicitados):
         y_start = self.get_y()
         
         caminho_logo = None
@@ -416,15 +543,15 @@ class ReciboPDF(FPDF):
         self.cell(160, 8, ' MATERIAL', border=1, fill=True)
         self.cell(30, 8, 'QTD', border=1, ln=1, align='C', fill=True)
         
-        self.set_x(10)
         self.set_font('Arial', 'B', 10)
+        for it in itens_solicitados:
+            royal_txt = f" [{it['codigo_royal']}]" if it.get("codigo_royal") else ""
+            descricao_item = f" {it['nome']}{royal_txt}".encode('latin-1', 'replace').decode('latin-1')
+            self.set_x(10)
+            self.cell(160, 9, descricao_item, border=1)
+            self.cell(30, 9, f"{int(it['quantidade'])}", border=1, ln=1, align='C')
         
-        royal_txt = f" [{codigo_royal}]" if codigo_royal else ""
-        descricao_item = f" {tipo_display}{royal_txt}".encode('latin-1', 'replace').decode('latin-1')
-        self.cell(160, 10, descricao_item, border=1)
-        self.cell(30, 10, f'{int(quantidade)}', border=1, ln=1, align='C')
-        
-        self.ln(25)
+        self.ln(18)
             
         y_ass = self.get_y()
         self.set_y(y_ass)
@@ -443,7 +570,7 @@ class ReciboPDF(FPDF):
 
 
 # --- 3. INTERFACE ---
-st.title("📦 Emissão Rápida - Display")
+st.title("📦 Emissão Rápida - Displays")
 
 if not os.path.exists("logo.png") and not os.path.exists("logo.jpg"):
     alerta_aviso("⚠️ O logotipo não foi encontrado no sistema. Suba um arquivo com o nome 'logo.png' ou 'logo.jpg' no GitHub para que ele apareça no PDF.")
@@ -456,31 +583,14 @@ except FileNotFoundError:
 
 dados_displays = carregar_e_sincronizar_displays()
 lista_displays = [item["nome"] for item in dados_displays]
-
-with st.expander("🧪 Teste rápido de leitura dos arquivos JSON"):
-    st.write("Caminho atual:", os.getcwd())
-    st.write("displays.json existe?", os.path.exists(ARQUIVO_JSON_DISPLAYS))
-    if os.path.exists(ARQUIVO_JSON_DISPLAYS):
-        st.write(
-            "Última alteração displays.json:",
-            datetime.fromtimestamp(os.path.getmtime(ARQUIVO_JSON_DISPLAYS), TZ_BR).strftime("%d/%m/%Y %H:%M:%S")
-        )
-        st.json(dados_displays)
-
-    st.write("saidas_displays.json existe?", os.path.exists(ARQUIVO_JSON_SAIDAS))
-    if os.path.exists(ARQUIVO_JSON_SAIDAS):
-        st.write(
-            "Última alteração saidas_displays.json:",
-            datetime.fromtimestamp(os.path.getmtime(ARQUIVO_JSON_SAIDAS), TZ_BR).strftime("%d/%m/%Y %H:%M:%S")
-        )
-        st.json(carregar_saidas_json())
+presets_email = carregar_presets_json()
 
 if "msg_estoque_atualizado" in st.session_state:
     alerta_sucesso(st.session_state.pop("msg_estoque_atualizado"))
 
-# --- CADASTRAR NOVO DISPLAY OU ATUALIZAR ESTOQUE DE DISPLAY EXISTENTE ---
-with st.expander("📋 Cadastrar Display ou Atualizar Estoque (Código Royal, Nome, Filial e Saldo)", expanded="manter_expander_estoque" in st.session_state):
-    aba_cad, aba_est = st.tabs(["➕ Novo / Salvar Display", "🔄 Atualizar Estoque Existente"])
+# --- CADASTRAR DISPLAY, ATUALIZAR ESTOQUE / FOTO E PRESETS DE E-MAIL ---
+with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", expanded="manter_expander_estoque" in st.session_state):
+    aba_cad, aba_est, aba_preset = st.tabs(["➕ Novo / Salvar Display", "🔄 Estoque e Foto", "✉️ Presets de E-mail"])
 
     with aba_cad:
         c1, c2 = st.columns([1, 2])
@@ -495,9 +605,12 @@ with st.expander("📋 Cadastrar Display ou Atualizar Estoque (Código Royal, No
         with c4:
             saldo_cadastro = st.number_input("Saldo:", min_value=0, step=1, value=0, key="saldo_display_json")
 
+        foto_cad = st.file_uploader("Foto do produto/display (opcional):", type=["png", "jpg", "jpeg"], key="foto_cad_json")
+
         if st.button("💾 Salvar no displays.json", use_container_width=True):
             if novo_display_input.strip():
-                status = upsert_display_json(royal_cad, novo_display_input, filial_cadastro, saldo_cadastro)
+                caminho_foto = salvar_imagem_upload(foto_cad, novo_display_input) if foto_cad else None
+                status = upsert_display_json(royal_cad, novo_display_input, filial_cadastro, saldo_cadastro, caminho_imagem=caminho_foto)
                 if status == "criado":
                     st.session_state["msg_estoque_atualizado"] = f"✅ Display cadastrado em {filial_cadastro} com saldo {int(saldo_cadastro)}!"
                 else:
@@ -514,11 +627,18 @@ with st.expander("📋 Cadastrar Display ou Atualizar Estoque (Código Royal, No
             disp_existente = st.selectbox("Escolha o display já cadastrado:", lista_displays, key="disp_est_sel")
             item_atual = obter_item_display(dados_displays, disp_existente)
             royal_atual = item_atual.get("codigo_royal", "") if item_atual else ""
+            img_atual = item_atual.get("imagem") if item_atual else None
 
             filial_est = st.selectbox("Filial para atualizar:", TODAS_FILIAIS, key="filial_est_sel")
             saldo_atual_est = obter_saldo_display(dados_displays, disp_existente, filial_est)
             st.info(f"**Código Royal atual:** {royal_atual or 'Não informado'}  |  **Saldo atual em {filial_est}:** **{saldo_atual_est}**")
 
+            if img_atual and os.path.exists(img_atual):
+                st.image(img_atual, caption=f"Foto atual: {img_atual}", width=160)
+            else:
+                st.caption("Nenhuma foto vinculada a este item no momento.")
+
+            foto_edit = st.file_uploader("Nova foto para este display (opcional):", type=["png", "jpg", "jpeg"], key="foto_est_edit")
             royal_edit = st.text_input("Código Royal (opcional — deixe em branco para manter):", value=royal_atual, key="royal_est_edit")
             tipo_ajuste = st.radio("Como deseja atualizar o saldo?", ["Somar entrada (+)", "Definir saldo exato (=)"], horizontal=True, key="tipo_ajuste_est")
 
@@ -530,23 +650,58 @@ with st.expander("📋 Cadastrar Display ou Atualizar Estoque (Código Royal, No
 
             st.caption(f"Prévia após salvar: **{saldo_atual_est}** → **{int(novo_saldo_previsto)}** em **{filial_est}**")
 
-            confirmar_ajuste = st.checkbox("Confirmo a atualização do estoque no displays.json", key="conf_ajuste_est")
-            if st.button("🔄 Atualizar Estoque", use_container_width=True):
+            confirmar_ajuste = st.checkbox("Confirmo a atualização no displays.json", key="conf_ajuste_est")
+            if st.button("🔄 Atualizar Estoque / Foto", use_container_width=True):
                 if not confirmar_ajuste:
-                    st.warning("Marque a caixa de confirmação antes de atualizar o estoque.")
+                    st.warning("Marque a caixa de confirmação antes de salvar.")
                 else:
+                    nova_img = salvar_imagem_upload(foto_edit, disp_existente) if foto_edit else None
                     atualizar_estoque_existente(
                         nome_display=disp_existente,
                         filial=filial_est,
                         novo_saldo=int(novo_saldo_previsto),
-                        novo_codigo_royal=royal_edit
+                        novo_codigo_royal=royal_edit,
+                        caminho_imagem=nova_img
                     )
                     st.session_state["msg_estoque_atualizado"] = (
-                        f"✅ Estoque atualizado! '{disp_existente}' em {filial_est}: "
+                        f"✅ Atualizado! '{disp_existente}' em {filial_est}: "
                         f"{saldo_atual_est} → {int(novo_saldo_previsto)}."
                     )
                     st.session_state["manter_expander_estoque"] = True
                     st.rerun()
+
+    with aba_preset:
+        st.caption("Variáveis disponíveis: `{codigo}`, `{cliente}`, `{endereco}`, `{filial}`, `{itens}`, `{observacao}`")
+        titulos_presets = ["-- Novo Preset --"] + [p["titulo"] for p in presets_email]
+        escolha_preset_edit = st.selectbox("Editar preset existente ou criar novo:", titulos_presets, key="preset_edit_sel")
+
+        if escolha_preset_edit == "-- Novo Preset --":
+            titulo_preset_input = st.text_input("Título do Preset:", placeholder="Ex: Envio promocional de vitrine", key="titulo_preset_novo")
+            texto_preset_input = st.text_area(
+                "Texto do E-mail:",
+                value=(
+                    "Por favor, quando possível, vai ter um pedido para este cliente:\n"
+                    "<b>{codigo} - {cliente}</b>\n"
+                    "<b>Endereço de Entrega:</b> {endereco}\n\n"
+                    "Poderia enviar os itens abaixo com a carga por favor?\n"
+                    "{itens}"
+                ),
+                height=160,
+                key="texto_preset_novo"
+            )
+        else:
+            preset_obj = next((p for p in presets_email if p["titulo"] == escolha_preset_edit), {"titulo": "", "texto": ""})
+            titulo_preset_input = st.text_input("Título do Preset:", value=preset_obj["titulo"], key="titulo_preset_existente")
+            texto_preset_input = st.text_area("Texto do E-mail:", value=preset_obj["texto"], height=160, key="texto_preset_existente")
+
+        if st.button("💾 Salvar Preset de E-mail", use_container_width=True):
+            if titulo_preset_input.strip() and texto_preset_input.strip():
+                status_p = upsert_preset_json(titulo_preset_input, texto_preset_input)
+                st.session_state["msg_estoque_atualizado"] = f"✅ Preset '{titulo_preset_input.strip()}' {status_p} em {ARQUIVO_JSON_PRESETS}!"
+                st.session_state["manter_expander_estoque"] = True
+                st.rerun()
+            else:
+                st.warning("Preencha o título e o texto do preset.")
 
 if "manter_expander_estoque" in st.session_state:
     del st.session_state["manter_expander_estoque"]
@@ -652,30 +807,51 @@ if cliente is not None and codigo_int is not None:
 
     filial_selecionada = st.selectbox("Selecione a Filial de Faturamento:", opcoes_filial)
 
-    tipo_display_selecionado = st.radio("Selecione o material a enviar:", lista_displays)
-    item_sel = obter_item_display(dados_displays, tipo_display_selecionado)
-    codigo_royal_sel = item_sel.get("codigo_royal", "") if item_sel else ""
-    saldo_atual_filial = obter_saldo_display(dados_displays, tipo_display_selecionado, filial_selecionada)
+    displays_escolhidos = st.multiselect(
+        "Selecione um ou mais materiais para enviar:",
+        options=lista_displays,
+        default=[lista_displays[0]] if lista_displays else []
+    )
 
-    st.caption(f"Cód. Royal: **{codigo_royal_sel or 'Não informado'}**  |  Saldo atual em **{filial_selecionada}**: **{saldo_atual_filial}**")
+    itens_solicitados = []
+    for nome_disp in displays_escolhidos:
+        item_obj = obter_item_display(dados_displays, nome_disp) or {}
+        royal_d = item_obj.get("codigo_royal", "")
+        saldo_d = obter_saldo_display(dados_displays, nome_disp, filial_selecionada)
+        img_d = _resolver_imagem_display(nome_disp, item_obj.get("imagem"))
 
-    qtd_envio = st.number_input("Quantidade a enviar:", min_value=1, step=1, value=1, key="qtd_envio_display")
-    if saldo_atual_filial < int(qtd_envio):
-        alerta_aviso(f"⚠️ Saldo insuficiente em {filial_selecionada} (Saldo atual: {saldo_atual_filial} | Solicitado: {int(qtd_envio)}).")
-    
-    if tipo_display_selecionado == "DISPLAY MINI CLIENTES - FILHOTES" and not os.path.exists("display.png") and not os.path.exists("display.jpg"):
-        alerta_aviso("⚠️ Imagem do display não encontrada. Suba um arquivo chamado 'display.png' no GitHub para resolver o e-mail.")
-    
+        col_d1, col_d2, col_d3 = st.columns([3, 1, 1])
+        with col_d1:
+            st.markdown(f"**{nome_disp}**  \nCód. Royal: `{royal_d or '-'}` | Saldo em {filial_selecionada}: **{saldo_d}**")
+        with col_d2:
+            qtd_item = st.number_input("Qtd:", min_value=1, step=1, value=1, key=f"qtd_{_slug_arquivo(nome_disp)}")
+        with col_d3:
+            if img_d and os.path.exists(img_d):
+                st.image(img_d, width=70)
+
+        if saldo_d < int(qtd_item):
+            alerta_aviso(f"⚠️ Saldo insuficiente para '{nome_disp}' em {filial_selecionada} (Saldo: {saldo_d} | Qtd: {int(qtd_item)}).")
+
+        itens_solicitados.append({
+            "nome": nome_disp,
+            "codigo_royal": royal_d,
+            "quantidade": int(qtd_item),
+            "saldo_atual": saldo_d,
+            "imagem": img_d
+        })
+
+    titulos_disponiveis = [p["titulo"] for p in presets_email]
+    preset_selecionado_titulo = st.selectbox("Preset de Texto do E-mail:", titulos_disponiveis, key="preset_envio_sel")
+    preset_base_texto = next((p["texto"] for p in presets_email if p["titulo"] == preset_selecionado_titulo), "")
+
     observacao = st.text_input("📝 Observações para a logística (Opcional):", placeholder="Ex: Entregar apenas no período da tarde")
     
-    # --- NOVAS OPÇÕES DE MODO DE ENVIO ---
     modo_envio = st.radio("Selecione o Modo de Envio:", [
         "🚀 Envio Real (Valendo)",
         "📢 Teste para a Filial (Para a filial - com aviso de IGNORAR)",
         "🔒 Teste Fechado (Só para mim - com aviso)"
     ])
     
-    # --- LÓGICA DE DESTINATÁRIOS (DINÂMICA) ---
     emails_filial_base = EMAILS_FILIAIS[filial_selecionada].copy()
     cc_base = MEUS_EMAILS.copy()
     if filial_selecionada == "Poços de Caldas":
@@ -688,11 +864,12 @@ if cliente is not None and codigo_int is not None:
         display_to = emails_filial_base
         display_cc = cc_base
         
-    # --- MOSTRADOR DE DESTINATÁRIOS NA TELA ---
     st.info(f"**Destinatários Principais (Para):**\n\n{', '.join(display_to)}\n\n**Em Cópia (CC):**\n\n{', '.join(display_cc) if display_cc else 'Nenhuma'}")
     
     if st.button("3. Gerar e Enviar E-mail"):
-        if "EMAIL_REMETENTE" not in st.secrets or "SENHA_REMETENTE" not in st.secrets:
+        if not itens_solicitados:
+            alerta_aviso("⚠️ Selecione pelo menos um material antes de gerar e enviar.")
+        elif "EMAIL_REMETENTE" not in st.secrets or "SENHA_REMETENTE" not in st.secrets:
             alerta_erro("❌ Credenciais (Secrets) não cadastradas no Streamlit.")
         else:
             with st.spinner("Gerando recibo e disparando e-mail..."):
@@ -703,15 +880,16 @@ if cliente is not None and codigo_int is not None:
                 agora = agora_br()
                 data_hora = agora.strftime("%d/%m/%Y %H:%M")
                 id_recibo = agora.strftime("%y%m%d%H%M%S") 
-                pdf.criar_via('VIA CLIENTE', cliente, id_recibo, data_hora, filial_selecionada, tipo_display_selecionado, quantidade=int(qtd_envio), codigo_royal=codigo_royal_sel)
+                pdf.criar_via('VIA CLIENTE', cliente, id_recibo, data_hora, filial_selecionada, itens_solicitados)
                 
                 pdf.add_page()
-                pdf.criar_via('VIA MINASSAL', cliente, id_recibo, data_hora, filial_selecionada, tipo_display_selecionado, quantidade=int(qtd_envio), codigo_royal=codigo_royal_sel)
+                pdf.criar_via('VIA MINASSAL', cliente, id_recibo, data_hora, filial_selecionada, itens_solicitados)
                 
                 nome_arquivo = f"Recibo_{codigo_int}.pdf"
                 pdf.output(nome_arquivo)
-                
-                assunto = f'Envio de {tipo_display_selecionado.lower()} para o cliente "{nome_formatado_cliente} - {endereco_completo}"'
+
+                nomes_resumo = ", ".join([f"{it['quantidade']}x {it['nome'].lower()}" for it in itens_solicitados])
+                assunto = f'Envio de {nomes_resumo} para o cliente "{nome_formatado_cliente} - {endereco_completo}"'
                 
                 is_test = modo_envio != "🚀 Envio Real (Valendo)"
                 
@@ -722,10 +900,10 @@ if cliente is not None and codigo_int is not None:
                     nome_cliente=nome_formatado_cliente,
                     codigo_cliente=codigo_int,
                     endereco_completo=endereco_completo,
+                    filial=filial_selecionada,
                     caminho_pdf=nome_arquivo, 
-                    tipo_display=tipo_display_selecionado,
-                    quantidade=int(qtd_envio),
-                    codigo_royal=codigo_royal_sel,
+                    itens_solicitados=itens_solicitados,
+                    preset_texto=preset_base_texto,
                     observacao=observacao, 
                     is_test=is_test
                 )
@@ -736,16 +914,22 @@ if cliente is not None and codigo_int is not None:
                     elif modo_envio == "📢 Teste para a Filial (Para a filial - com aviso de IGNORAR)":
                         alerta_sucesso(f"✅ TESTE PARA A FILIAL: E-mail enviado para ({filial_selecionada}) com o AVISO DE TESTE no assunto e corpo (saldo não alterado).")
                     else:
-                        novo_saldo = baixar_saldo_display(tipo_display_selecionado, filial_selecionada, qtd=int(qtd_envio))
-                        registrar_saida_json({
-                            "data_hora": data_hora,
-                            "id_recibo": id_recibo,
-                            "codigo_royal": codigo_royal_sel,
-                            "display": tipo_display_selecionado,
-                            "quantidade": int(qtd_envio),
-                            "filial": filial_selecionada,
-                            "codigo_cliente": int(codigo_int),
-                            "nome_cliente": nome_formatado_cliente,
-                            "observacao": observacao.strip()
-                        })
-                        alerta_sucesso(f"✅ ENVIO REAL CONCLUÍDO! Saída de {int(qtd_envio)} un. registrada para ({filial_selecionada}). Novo saldo: {novo_saldo}.")
+                        resumo_saldos = []
+                        for it in itens_solicitados:
+                            novo_saldo = baixar_saldo_display(it["nome"], filial_selecionada, qtd=it["quantidade"])
+                            registrar_saida_json({
+                                "data_hora": data_hora,
+                                "id_recibo": id_recibo,
+                                "codigo_royal": it["codigo_royal"],
+                                "display": it["nome"],
+                                "quantidade": it["quantidade"],
+                                "filial": filial_selecionada,
+                                "codigo_cliente": int(codigo_int),
+                                "nome_cliente": nome_formatado_cliente,
+                                "observacao": observacao.strip()
+                            })
+                            resumo_saldos.append(f"{it['nome']}: saldo {novo_saldo}")
+                        alerta_sucesso(
+                            f"✅ ENVIO REAL CONCLUÍDO! Saídas registradas para ({filial_selecionada}) — "
+                            f"{' | '.join(resumo_saldos)}."
+                        )
