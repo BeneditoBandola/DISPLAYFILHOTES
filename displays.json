@@ -1,5 +1,6 @@
 [
   {
+    "codigo_royal": "",
     "nome": "DISPLAY MINI CLIENTES - FILHOTES",
     "imagem": "display.png",
     "saldos_por_filial": {
@@ -10,6 +11,7 @@
     }
   },
   {
+    "codigo_royal": "",
     "nome": "DISPLAY SLIM WET",
     "imagem": null,
     "saldos_por_filial": {
