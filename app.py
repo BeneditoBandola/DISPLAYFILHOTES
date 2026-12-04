@@ -28,7 +28,6 @@ st.markdown("""
         color: #111111 !important;
     }
 
-    /* Inputs, selects e textareas */
     div[data-baseweb="select"] > div,
     div[data-baseweb="select"] span,
     input,
@@ -45,7 +44,6 @@ st.markdown("""
         background-color: #FFFFFF !important;
     }
 
-    /* Botões principais */
     div.stButton > button {
         background-color: #D32F2F !important;
         border: none !important;
@@ -54,7 +52,6 @@ st.markdown("""
     div.stButton > button * { color: #FFFFFF !important; }
     div.stButton > button:hover { background-color: #B71C1C !important; }
 
-    /* Checkboxes e radios */
     div[data-testid="stCheckbox"] label,
     div[data-testid="stCheckbox"] span,
     div[role="radiogroup"] label,
@@ -62,7 +59,6 @@ st.markdown("""
         color: #111111 !important;
     }
 
-    /* Expander e abas */
     div[data-testid="stExpander"] details,
     div[data-testid="stExpander"] summary,
     div[data-testid="stExpander"] summary * {
@@ -82,14 +78,12 @@ st.markdown("""
         border-bottom: 2px solid #D32F2F !important;
     }
 
-    /* Caixas de alerta / info do Streamlit */
     div[data-testid="stAlert"],
     div[data-testid="stAlert"] * {
         background-color: #EBF3FA !important;
         color: #0D3B66 !important;
     }
 
-    /* Área de upload de arquivo */
     div[data-testid="stFileUploaderDropzone"] {
         background-color: #F8F9FA !important;
         border: 1px dashed #9E9E9E !important;
@@ -153,7 +147,6 @@ def _slug_arquivo(texto):
     return limpo or "display"
 
 def _resolver_imagem_por_codigo_royal(codigo_royal):
-    """Retorna o caminho da imagem SOMENTE se o nome do arquivo bater exatamente com o código Royal."""
     codigo_limpo = str(codigo_royal or "").strip().upper()
     if not codigo_limpo:
         return None
@@ -228,7 +221,6 @@ def salvar_displays_json(dados):
         json.dump(dados, f, ensure_ascii=False, indent=2)
 
 def salvar_imagem_upload(uploaded_file, codigo_royal):
-    """Salva o upload com o nome exato do código Royal."""
     codigo_limpo = str(codigo_royal or "").strip().upper()
     if not uploaded_file or not codigo_limpo:
         return None
@@ -668,6 +660,40 @@ except FileNotFoundError:
 dados_displays = carregar_e_sincronizar_displays()
 lista_displays = [item["nome"] for item in dados_displays]
 presets_email = carregar_presets_json()
+saidas_atuais = carregar_saidas_json()
+
+# --- TESTE RÁPIDO DE LEITURA DOS ARQUIVOS JSON ---
+with st.expander("🧪 Teste rápido de leitura dos arquivos JSON"):
+    aba_t_saidas, aba_t_disp, aba_t_preset = st.tabs(["📤 Saídas (JSON)", "📦 Displays (JSON)", "✉️ Presets (JSON)"])
+
+    with aba_t_saidas:
+        st.write("Caminho atual:", os.getcwd())
+        st.write("saidas_displays.json existe?", os.path.exists(ARQUIVO_JSON_SAIDAS))
+        if os.path.exists(ARQUIVO_JSON_SAIDAS):
+            st.write(
+                "Última alteração saidas_displays.json:",
+                datetime.fromtimestamp(os.path.getmtime(ARQUIVO_JSON_SAIDAS), TZ_BR).strftime("%d/%m/%Y %H:%M:%S")
+            )
+        st.write("Total de registros em saidas_displays.json:", len(saidas_atuais))
+        st.json(saidas_atuais)
+
+    with aba_t_disp:
+        st.write("displays.json existe?", os.path.exists(ARQUIVO_JSON_DISPLAYS))
+        if os.path.exists(ARQUIVO_JSON_DISPLAYS):
+            st.write(
+                "Última alteração displays.json:",
+                datetime.fromtimestamp(os.path.getmtime(ARQUIVO_JSON_DISPLAYS), TZ_BR).strftime("%d/%m/%Y %H:%M:%S")
+            )
+        st.json(dados_displays)
+
+    with aba_t_preset:
+        st.write("presets_email.json existe?", os.path.exists(ARQUIVO_JSON_PRESETS))
+        if os.path.exists(ARQUIVO_JSON_PRESETS):
+            st.write(
+                "Última alteração presets_email.json:",
+                datetime.fromtimestamp(os.path.getmtime(ARQUIVO_JSON_PRESETS), TZ_BR).strftime("%d/%m/%Y %H:%M:%S")
+            )
+        st.json(presets_email)
 
 if "msg_estoque_atualizado" in st.session_state:
     alerta_sucesso(st.session_state.pop("msg_estoque_atualizado"))
@@ -813,24 +839,24 @@ if "manter_expander_estoque" in st.session_state:
 
 # --- CONSULTA DO QUE JÁ SAIU (A PARTIR DE HOJE) ---
 with st.expander("📊 Consultar Saídas de Displays (A partir de hoje)"):
-    saidas = carregar_saidas_json()
-    if not saidas:
+    if not saidas_atuais:
         st.info("Nenhuma saída real registrada a partir de hoje ainda.")
     else:
-        df_saidas = pd.DataFrame(saidas)
+        df_saidas = pd.DataFrame(saidas_atuais)
 
         f1, f2 = st.columns(2)
         with f1:
             filtro_filial = st.selectbox("Filtrar por Filial:", ["Todas"] + TODAS_FILIAIS, key="filtro_saida_filial")
         with f2:
-            filtro_display = st.selectbox("Filtrar por Display:", ["Todos"] + sorted(df_saidas["display"].dropna().unique().tolist()), key="filtro_saida_display")
+            opcoes_disp_saida = sorted(df_saidas["display"].dropna().unique().tolist()) if "display" in df_saidas.columns else []
+            filtro_display = st.selectbox("Filtrar por Display:", ["Todos"] + opcoes_disp_saida, key="filtro_saida_display")
 
         busca_texto = st.text_input("Buscar por Cód. Royal, Cliente ou ID do Recibo:", placeholder="Ex: 17129 ou PET MANIA", key="busca_saida_texto").strip().lower()
 
         df_filtrado = df_saidas.copy()
-        if filtro_filial != "Todas":
+        if filtro_filial != "Todas" and "filial" in df_filtrado.columns:
             df_filtrado = df_filtrado[df_filtrado["filial"] == filtro_filial]
-        if filtro_display != "Todos":
+        if filtro_display != "Todos" and "display" in df_filtrado.columns:
             df_filtrado = df_filtrado[df_filtrado["display"] == filtro_display]
         if busca_texto:
             mask_s = (
@@ -845,7 +871,10 @@ with st.expander("📊 Consultar Saídas de Displays (A partir de hoje)"):
         st.caption(f"Registros encontrados: **{len(df_filtrado)}**  |  Total de unidades que saíram: **{total_qtd_saiu}**")
 
         colunas_exibir = [c for c in ["data_hora", "id_recibo", "codigo_royal", "display", "quantidade", "filial", "codigo_cliente", "nome_cliente", "observacao"] if c in df_filtrado.columns]
-        st.dataframe(df_filtrado[colunas_exibir].iloc[::-1], use_container_width=True, hide_index=True)
+        if colunas_exibir:
+            st.dataframe(df_filtrado[colunas_exibir].iloc[::-1], use_container_width=True, hide_index=True)
+        else:
+            st.dataframe(df_filtrado.iloc[::-1], use_container_width=True, hide_index=True)
 
 # --- SISTEMA DE BUSCA ---
 cliente = None
