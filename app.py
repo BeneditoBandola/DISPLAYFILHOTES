@@ -1,0 +1,1151 @@
+import streamlit as st
+import pandas as pd
+from fpdf import FPDF
+from datetime import datetime
+from zoneinfo import ZoneInfo
+import json
+import os
+import re
+import unicodedata
+import smtplib
+from email.mime.multipart import MIMEMultipart
+from email.mime.base import MIMEBase
+from email.mime.text import MIMEText
+from email.mime.image import MIMEImage
+from email import encoders
+
+st.set_page_config(page_title="Emissão Rápida - Displays", layout="centered")
+
+TZ_BR = ZoneInfo("America/Sao_Paulo")
+
+def agora_br():
+    return datetime.now(TZ_BR)
+
+# --- ESTILIZAÇÃO DO TEMA (ALTO CONTRASTE, SEM "PRETO NO PRETO") ---
+st.markdown("""
+    <style>
+    .stApp { background-color: #FFFFFF !important; color: #111111 !important; }
+    h1, h2, h3, h4, p, label, .stMarkdown, .stMarkdown p, .stMarkdown span, .stMarkdown li {
+        color: #111111 !important;
+    }
+
+    div[data-baseweb="select"] > div,
+    div[data-baseweb="select"] span,
+    input,
+    textarea,
+    div[data-testid="stNumberInput"] input {
+        background-color: #FFFFFF !important;
+        color: #111111 !important;
+        border: 1px solid #BDBDBD !important;
+    }
+
+    ul[data-baseweb="menu"] { background-color: #FFFFFF !important; }
+    li[data-baseweb="menu-item"], li[data-baseweb="menu-item"] * {
+        color: #111111 !important;
+        background-color: #FFFFFF !important;
+    }
+
+    div.stButton > button {
+        background-color: #D32F2F !important;
+        border: none !important;
+        font-weight: bold;
+    }
+    div.stButton > button * { color: #FFFFFF !important; }
+    div.stButton > button:hover { background-color: #B71C1C !important; }
+
+    div[data-testid="stCheckbox"] label,
+    div[data-testid="stCheckbox"] span,
+    div[role="radiogroup"] label,
+    div[role="radiogroup"] span {
+        color: #111111 !important;
+    }
+
+    div[data-testid="stExpander"] details,
+    div[data-testid="stExpander"] summary,
+    div[data-testid="stExpander"] summary * {
+        background-color: #F4F6F8 !important;
+        color: #111111 !important;
+    }
+
+    button[data-baseweb="tab"] {
+        background-color: #F4F6F8 !important;
+        color: #111111 !important;
+        border-radius: 6px 6px 0 0 !important;
+    }
+    button[data-baseweb="tab"][aria-selected="true"] {
+        background-color: #FFFFFF !important;
+        color: #D32F2F !important;
+        font-weight: bold !important;
+        border-bottom: 2px solid #D32F2F !important;
+    }
+
+    div[data-testid="stAlert"],
+    div[data-testid="stAlert"] * {
+        background-color: #EBF3FA !important;
+        color: #0D3B66 !important;
+    }
+
+    div[data-testid="stFileUploaderDropzone"] {
+        background-color: #F8F9FA !important;
+        border: 1px dashed #9E9E9E !important;
+        color: #111111 !important;
+    }
+    div[data-testid="stFileUploaderDropzone"] *,
+    div[data-testid="stFileUploaderDropzone"] small,
+    div[data-testid="stFileUploaderDropzone"] span {
+        color: #111111 !important;
+    }
+    div[data-testid="stFileUploaderDropzone"] button {
+        background-color: #FFFFFF !important;
+        color: #111111 !important;
+        border: 1px solid #9E9E9E !important;
+    }
+    </style>
+""", unsafe_allow_html=True)
+
+# --- FUNÇÕES DE ALERTA PERSONALIZADAS ---
+def alerta_sucesso(texto):
+    st.markdown(f'<div style="background-color: #E8F5E9; padding: 12px; border-radius: 5px; border-left: 5px solid #4CAF50; color: #1B5E20; font-weight: bold; margin-bottom: 15px;">{texto}</div>', unsafe_allow_html=True)
+
+def alerta_aviso(texto):
+    st.markdown(f'<div style="background-color: #FFF3E0; padding: 12px; border-radius: 5px; border-left: 5px solid #FF9800; color: #E65100; font-weight: bold; margin-bottom: 15px;">{texto}</div>', unsafe_allow_html=True)
+
+def alerta_erro(texto):
+    st.markdown(f'<div style="background-color: #FFEBEE; padding: 12px; border-radius: 5px; border-left: 5px solid #F44336; color: #B71C1C; font-weight: bold; margin-bottom: 15px;">{texto}</div>', unsafe_allow_html=True)
+
+
+# --- 1. E-MAILS E CONFIGURAÇÕES ---
+EMAILS_FILIAIS = {
+    "São João da Boa Vista": ["faturamentosjbv@minassal.com.br", "patricia.anunciacao@minassal.com.br"],
+    "São José do Rio Preto": ["faturamentosjrp@minassal.com.br"],
+    "Poços de Caldas": ["faturamentopc2@minassal.com.br"],
+    "Juiz de Fora": ["faturamentojf@minassal.com.br"]
+}
+
+TODAS_FILIAIS = list(EMAILS_FILIAIS.keys())
+
+MEUS_EMAILS = [
+    "beneditobandola@gmail.com",
+    "benedito.bandola@minassal.com.br"
+]
+
+ARQUIVO_JSON_DISPLAYS = "displays.json"
+ARQUIVO_JSON_SAIDAS = "saidas_displays.json"
+ARQUIVO_JSON_PRESETS = "presets_email.json"
+ARQUIVO_TXT_LEGADO = "displays.txt"
+PASTA_IMAGENS = "imagens_displays"
+
+DISPLAYS_NO_CODIGO = [
+    "DISPLAY MINI CLIENTES - FILHOTES",
+    "DISPLAY SLIM WET",
+    "DISPLAY DE CHÃO FLEX 536 4B"
+]
+
+CODIGOS_ROYAL_PADRAO = {
+    "DISPLAY MINI CLIENTES - FILHOTES": "ROYMMK2952",
+    "DISPLAY DE CHÃO FLEX 536 4B": "ROYMMK2982"
+}
+
+# --- FUNÇÕES DE CARREGAMENTO E PERSISTÊNCIA (JSON + MIGRAÇÃO) ---
+@st.cache_data
+def carregar_planilha():
+    df = pd.read_csv("clientes base atualizado 14112026.csv", sep=None, engine='python', encoding='utf-8-sig')
+    df.columns = df.columns.str.strip() 
+    return df
+
+def _slug_arquivo(texto):
+    limpo = re.sub(r"[^A-Za-z0-9_-]+", "_", str(texto).strip().lower()).strip("_")
+    return limpo or "display"
+
+def _normalizar_nome_comparacao(texto):
+    sem_acentos = unicodedata.normalize("NFKD", str(texto or ""))
+    sem_acentos = "".join(ch for ch in sem_acentos if not unicodedata.combining(ch))
+    return re.sub(r"[^A-Za-z0-9]+", "", sem_acentos).upper()
+
+def _resolver_imagem_por_codigo_royal(codigo_royal, nome_display=None):
+    codigo_limpo = str(codigo_royal or "").strip().upper()
+    extensoes_validas = [".png", ".jpg", ".jpeg"]
+    pastas_busca = [".", PASTA_IMAGENS]
+
+    if codigo_limpo:
+        for base in [codigo_limpo, os.path.join(PASTA_IMAGENS, codigo_limpo)]:
+            for ext in [".png", ".jpg", ".jpeg", ".PNG", ".JPG", ".JPEG"]:
+                caminho = f"{base}{ext}"
+                if os.path.exists(caminho) and os.path.isfile(caminho):
+                    nome_sem_ext = os.path.splitext(os.path.basename(caminho))[0].upper()
+                    if nome_sem_ext == codigo_limpo:
+                        return caminho
+
+        for pasta in pastas_busca:
+            if os.path.isdir(pasta):
+                for arq in os.listdir(pasta):
+                    caminho = os.path.join(pasta, arq)
+                    if os.path.isfile(caminho):
+                        nome_sem_ext, ext = os.path.splitext(arq)
+                        if ext.lower() in extensoes_validas and nome_sem_ext.upper() == codigo_limpo:
+                            return caminho
+
+    nome_norm = _normalizar_nome_comparacao(nome_display)
+    if nome_norm:
+        for pasta in pastas_busca:
+            if os.path.isdir(pasta):
+                for arq in os.listdir(pasta):
+                    caminho = os.path.join(pasta, arq)
+                    if os.path.isfile(caminho):
+                        nome_sem_ext, ext = os.path.splitext(arq)
+                        if ext.lower() in extensoes_validas and _normalizar_nome_comparacao(nome_sem_ext) == nome_norm:
+                            return caminho
+
+    return None
+
+def _estrutura_padrao_item(nome, codigo_royal="", saldo_inicial=0, filial_inicial=None, imagem=None):
+    saldos = {filial: 0 for filial in TODAS_FILIAIS}
+    if filial_inicial in saldos:
+        saldos[filial_inicial] = int(saldo_inicial)
+    nome_upper = nome.strip().upper()
+    royal_upper = str(codigo_royal or CODIGOS_ROYAL_PADRAO.get(nome_upper, "")).strip().upper()
+    img_exata = _resolver_imagem_por_codigo_royal(royal_upper, nome_display=nome_upper)
+    return {
+        "codigo_royal": royal_upper,
+        "nome": nome_upper,
+        "imagem": img_exata,
+        "saldos_por_filial": saldos
+    }
+
+def _normalizar_dados_json(dados):
+    if not isinstance(dados, list):
+        dados = []
+    normalizados = []
+    for item in dados:
+        if isinstance(item, str):
+            normalizados.append(_estrutura_padrao_item(item))
+        elif isinstance(item, dict) and item.get("nome"):
+            nome = str(item["nome"]).strip().upper()
+            codigo_royal = str(item.get("codigo_royal", "") or "").strip().upper()
+            if not codigo_royal and nome in CODIGOS_ROYAL_PADRAO:
+                codigo_royal = CODIGOS_ROYAL_PADRAO[nome]
+            saldos_originais = item.get("saldos_por_filial", {})
+            saldos = {}
+            for filial in TODAS_FILIAIS:
+                val = saldos_originais.get(filial, 0)
+                try:
+                    saldos[filial] = int(val)
+                except (ValueError, TypeError):
+                    saldos[filial] = 0
+            imagem = _resolver_imagem_por_codigo_royal(codigo_royal, nome_display=nome)
+            normalizados.append({
+                "codigo_royal": codigo_royal,
+                "nome": nome,
+                "imagem": imagem,
+                "saldos_por_filial": saldos
+            })
+    return normalizados
+
+def salvar_displays_json(dados):
+    with open(ARQUIVO_JSON_DISPLAYS, "w", encoding="utf-8") as f:
+        json.dump(dados, f, ensure_ascii=False, indent=2)
+
+def salvar_imagem_upload(uploaded_file, codigo_royal):
+    codigo_limpo = str(codigo_royal or "").strip().upper()
+    if not uploaded_file or not codigo_limpo:
+        return None
+    ext = os.path.splitext(uploaded_file.name)[1].lower()
+    if ext not in [".png", ".jpg", ".jpeg"]:
+        ext = ".png"
+    caminho = f"{codigo_limpo}{ext}"
+    with open(caminho, "wb") as f:
+        f.write(uploaded_file.getbuffer())
+    return caminho
+
+def carregar_e_sincronizar_displays():
+    if os.path.exists(ARQUIVO_JSON_DISPLAYS):
+        try:
+            with open(ARQUIVO_JSON_DISPLAYS, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            dados = _normalizar_dados_json(raw)
+        except Exception:
+            dados = []
+    else:
+        dados = []
+
+    nomes_existentes = {item["nome"] for item in dados}
+    alterado = not os.path.exists(ARQUIVO_JSON_DISPLAYS)
+
+    for nome_fixo in DISPLAYS_NO_CODIGO:
+        nome_upper = nome_fixo.strip().upper()
+        if nome_upper not in nomes_existentes:
+            dados.append(_estrutura_padrao_item(nome_upper))
+            nomes_existentes.add(nome_upper)
+            alterado = True
+
+    if os.path.exists(ARQUIVO_TXT_LEGADO):
+        with open(ARQUIVO_TXT_LEGADO, "r", encoding="utf-8") as f:
+            for linha in f:
+                nome_txt = linha.strip().upper()
+                if nome_txt and nome_txt not in nomes_existentes:
+                    dados.append(_estrutura_padrao_item(nome_txt))
+                    nomes_existentes.add(nome_txt)
+                    alterado = True
+
+    if alterado:
+        salvar_displays_json(dados)
+
+    return dados
+
+def upsert_display_json(codigo_royal, nome_display, filial, saldo, caminho_imagem=None):
+    dados = carregar_e_sincronizar_displays()
+    nome_upper = nome_display.strip().upper()
+    royal_upper = str(codigo_royal or "").strip().upper()
+    saldo_int = int(saldo)
+
+    for item in dados:
+        if item["nome"] == nome_upper:
+            if royal_upper:
+                item["codigo_royal"] = royal_upper
+            item["imagem"] = _resolver_imagem_por_codigo_royal(item["codigo_royal"], nome_display=nome_upper)
+            item["saldos_por_filial"][filial] = saldo_int
+            salvar_displays_json(dados)
+            return "atualizado"
+
+    dados.append(_estrutura_padrao_item(
+        nome_upper,
+        codigo_royal=royal_upper,
+        saldo_inicial=saldo_int,
+        filial_inicial=filial,
+        imagem=caminho_imagem
+    ))
+    salvar_displays_json(dados)
+    return "criado"
+
+def atualizar_estoque_existente(nome_display, filial, novo_saldo=None, acrescimo=None, novo_codigo_royal=None, caminho_imagem=None):
+    dados = carregar_e_sincronizar_displays()
+    for item in dados:
+        if item["nome"] == nome_display:
+            if novo_codigo_royal is not None and novo_codigo_royal.strip():
+                item["codigo_royal"] = novo_codigo_royal.strip().upper()
+            item["imagem"] = _resolver_imagem_por_codigo_royal(item.get("codigo_royal", ""), nome_display=item.get("nome", ""))
+            saldo_atual = int(item["saldos_por_filial"].get(filial, 0))
+            if acrescimo is not None:
+                item["saldos_por_filial"][filial] = max(0, saldo_atual + int(acrescimo))
+            elif novo_saldo is not None:
+                item["saldos_por_filial"][filial] = max(0, int(novo_saldo))
+            salvar_displays_json(dados)
+            return True
+    return False
+
+def baixar_saldo_display(nome_display, filial, qtd=1):
+    dados = carregar_e_sincronizar_displays()
+    for item in dados:
+        if item["nome"] == nome_display:
+            saldo_atual = int(item["saldos_por_filial"].get(filial, 0))
+            item["saldos_por_filial"][filial] = max(0, saldo_atual - int(qtd))
+            salvar_displays_json(dados)
+            return item["saldos_por_filial"][filial]
+    return 0
+
+def obter_item_display(dados_displays, nome_display):
+    for item in dados_displays:
+        if item["nome"] == nome_display:
+            return item
+    return None
+
+def obter_saldo_display(dados_displays, nome_display, filial):
+    item = obter_item_display(dados_displays, nome_display)
+    if item:
+        return int(item.get("saldos_por_filial", {}).get(filial, 0))
+    return 0
+
+def carregar_saidas_json():
+    if not os.path.exists(ARQUIVO_JSON_SAIDAS):
+        with open(ARQUIVO_JSON_SAIDAS, "w", encoding="utf-8") as f:
+            json.dump([], f, ensure_ascii=False, indent=2)
+        return []
+    try:
+        with open(ARQUIVO_JSON_SAIDAS, "r", encoding="utf-8") as f:
+            dados = json.load(f)
+        return dados if isinstance(dados, list) else []
+    except Exception:
+        return []
+
+def registrar_saida_json(registro):
+    saidas = carregar_saidas_json()
+    saidas.append(registro)
+    with open(ARQUIVO_JSON_SAIDAS, "w", encoding="utf-8") as f:
+        json.dump(saidas, f, ensure_ascii=False, indent=2)
+
+# --- PRESETS DE TEXTO DO E-MAIL ---
+def presets_padrao():
+    return [
+        {
+            "titulo": "Envio padrão com a carga",
+            "texto": (
+                "Por favor, quando possível, vai ter um pedido para este cliente:\n"
+                "<b>{codigo} - {cliente}</b>\n"
+                "<b>Endereço de Entrega:</b> {endereco}\n\n"
+                "Poderia enviar os itens abaixo com a carga por favor?\n"
+                "{itens}"
+            )
+        },
+        {
+            "titulo": "Envio urgente / prioridade na rota",
+            "texto": (
+                "Por favor, atenção especial para este cliente:\n"
+                "<b>{codigo} - {cliente}</b>\n"
+                "<b>Endereço de Entrega:</b> {endereco}\n\n"
+                "Solicitamos o envio prioritário dos materiais abaixo com a carga:\n"
+                "{itens}"
+            )
+        }
+    ]
+
+def carregar_presets_json():
+    if not os.path.exists(ARQUIVO_JSON_PRESETS):
+        padrao = presets_padrao()
+        salvar_presets_json(padrao)
+        return padrao
+    try:
+        with open(ARQUIVO_JSON_PRESETS, "r", encoding="utf-8") as f:
+            dados = json.load(f)
+        if isinstance(dados, list) and dados:
+            return [
+                {"titulo": str(p.get("titulo", "")).strip(), "texto": str(p.get("texto", ""))}
+                for p in dados if str(p.get("titulo", "")).strip()
+            ] or presets_padrao()
+        return presets_padrao()
+    except Exception:
+        return presets_padrao()
+
+def salvar_presets_json(presets):
+    with open(ARQUIVO_JSON_PRESETS, "w", encoding="utf-8") as f:
+        json.dump(presets, f, ensure_ascii=False, indent=2)
+
+def upsert_preset_json(titulo, texto):
+    presets = carregar_presets_json()
+    titulo_limpo = titulo.strip()
+    for p in presets:
+        if p["titulo"].lower() == titulo_limpo.lower():
+            p["titulo"] = titulo_limpo
+            p["texto"] = texto
+            salvar_presets_json(presets)
+            return "atualizado"
+    presets.append({"titulo": titulo_limpo, "texto": texto})
+    salvar_presets_json(presets)
+    return "criado"
+
+def montar_corpo_email(preset_texto, saudacao, nome_cliente, codigo_cliente, endereco_completo, filial, itens_solicitados, observacao="", is_test=False):
+    linhas_itens = []
+    for it in itens_solicitados:
+        royal_info = f" [Cód. Royal: <b>{it['codigo_royal']}</b>]" if it.get("codigo_royal") else ""
+        linhas_itens.append(f"• <b>{it['quantidade']}x</b> {it['nome']}{royal_info}")
+    bloco_itens_html = "<br>".join(linhas_itens)
+
+    corpo_custom = preset_texto or ""
+    substituicoes = {
+        "{saudacao}": saudacao,
+        "{cliente}": nome_cliente,
+        "{codigo}": str(codigo_cliente),
+        "{endereco}": endereco_completo,
+        "{filial}": filial,
+        "{itens}": bloco_itens_html,
+        "{observacao}": observacao.strip()
+    }
+    tem_marcador_itens = "{itens}" in corpo_custom
+    for chave, valor in substituicoes.items():
+        corpo_custom = corpo_custom.replace(chave, valor)
+
+    corpo_html = corpo_custom.replace("\n", "<br>")
+    if not tem_marcador_itens and bloco_itens_html:
+        corpo_html += f"<br><br><b>Materiais solicitados:</b><br>{bloco_itens_html}"
+
+    html = """<html><body style="font-family: Arial, sans-serif; color: #333; line-height: 1.5;">"""
+
+    if is_test:
+        html += """
+        <div style="background-color: #ffebee; border: 2px solid #b71c1c; padding: 15px; border-radius: 8px; text-align: center; margin-bottom: 20px;">
+            <h2 style="color: #b71c1c; margin: 0;">⚠️ TESTE DE SISTEMA ⚠️</h2>
+            <p style="color: #b71c1c; font-weight: bold; margin: 10px 0 0 0;">POR FAVOR, NÃO ENVIE NENHUM MATERIAL. ESTE É APENAS UM TESTE.</p>
+        </div>
+        """
+
+    if "{saudacao}" not in (preset_texto or ""):
+        html += f"<p>{saudacao},<br><br>{corpo_html}</p>"
+    else:
+        html += f"<p>{corpo_html}</p>"
+
+    if observacao.strip() and "{observacao}" not in (preset_texto or ""):
+        html += f"<p style='color: #D32F2F; font-weight: bold; border-left: 4px solid #D32F2F; padding-left: 10px;'>⚠️ Observação: {observacao.strip()}</p>"
+
+    html += "<p>Obrigado!</p>"
+
+    imagens_anexar = []
+    vistos_cid = set()
+    for idx, it in enumerate(itens_solicitados):
+        img_path = _resolver_imagem_por_codigo_royal(it.get("codigo_royal"), nome_display=it.get("nome"))
+        if img_path and os.path.exists(img_path):
+            cid = f"img_item_{idx}_{_slug_arquivo(it.get('codigo_royal', it['nome']))}"
+            if cid not in vistos_cid:
+                vistos_cid.add(cid)
+                imagens_anexar.append((cid, it["nome"], img_path))
+
+    if imagens_anexar:
+        html += "<br><p><b>Fotos dos materiais:</b></p>"
+        for cid, nome_it, _ in imagens_anexar:
+            html += (
+                f'<div style="margin-bottom: 10px;">'
+                f'<span style="font-size: 13px; font-weight: bold;">{nome_it}</span><br>'
+                f'<img src="cid:{cid}" style="max-width: 250px; border-radius: 8px; border: 1px solid #ccc;">'
+                f'</div>'
+            )
+
+    html += "</body></html>"
+    return html, imagens_anexar
+
+
+# --- FUNÇÃO DE ENVIO DE E-MAIL ---
+def enviar_email_gmail(destinatarios, cc_list, assunto, nome_cliente, codigo_cliente, endereco_completo, filial, caminho_pdf, itens_solicitados, preset_texto="", observacao="", is_test=False):
+    try:
+        remetente = st.secrets["EMAIL_REMETENTE"]
+        senha = st.secrets["SENHA_REMETENTE"]
+        
+        msg = MIMEMultipart('related')
+        msg['From'] = remetente
+        msg['To'] = ", ".join(destinatarios)
+        if cc_list:
+            msg['Cc'] = ", ".join(cc_list)
+            
+        if is_test:
+            assunto = "[TESTE DO SISTEMA - IGNORAR] " + assunto
+            
+        msg['Subject'] = assunto
+        
+        msg_alt = MIMEMultipart('alternative')
+        msg.attach(msg_alt)
+        
+        hora_atual = agora_br().hour
+        saudacao = "Bom dia" if hora_atual < 12 else ("Boa tarde" if hora_atual < 18 else "Boa noite")
+
+        html, imagens_anexar = montar_corpo_email(
+            preset_texto=preset_texto,
+            saudacao=saudacao,
+            nome_cliente=nome_cliente,
+            codigo_cliente=codigo_cliente,
+            endereco_completo=endereco_completo,
+            filial=filial,
+            itens_solicitados=itens_solicitados,
+            observacao=observacao,
+            is_test=is_test
+        )
+        msg_alt.attach(MIMEText(html, 'html'))
+
+        for cid, _, img_path in imagens_anexar:
+            with open(img_path, 'rb') as img_file:
+                img_mime = MIMEImage(img_file.read())
+                img_mime.add_header('Content-ID', f'<{cid}>')
+                img_mime.add_header('Content-Disposition', 'inline')
+                msg.attach(img_mime)
+        
+        with open(caminho_pdf, "rb") as f:
+            part = MIMEBase("application", "octet-stream")
+            part.set_payload(f.read())
+        encoders.encode_base64(part)
+        part.add_header('Content-Disposition', f'attachment; filename="{os.path.basename(caminho_pdf)}"')
+        msg.attach(part)
+        
+        todos_destinatarios = destinatarios.copy()
+        if cc_list:
+            todos_destinatarios.extend(cc_list)
+            
+        server = smtplib.SMTP('smtp.gmail.com', 587)
+        server.starttls()
+        server.login(remetente, senha)
+        server.sendmail(remetente, todos_destinatarios, msg.as_string())
+        server.quit()
+        return True
+    except Exception as e:
+        alerta_erro(f"❌ Erro ao enviar: {e}")
+        return False
+
+# --- 2. GERADOR DO PDF ---
+class ReciboPDF(FPDF):
+    def criar_via(self, via, cliente, id_recibo, data_hora, filial, itens_solicitados):
+        y_start = self.get_y()
+        
+        caminho_logo = None
+        if os.path.exists("logo.png"): caminho_logo = "logo.png"
+        elif os.path.exists("logo.jpg"): caminho_logo = "logo.jpg"
+        elif os.path.exists("logo.jpeg"): caminho_logo = "logo.jpeg"
+        
+        if caminho_logo:
+            self.image(caminho_logo, x=10, y=y_start, w=35)
+            
+        self.set_xy(50, y_start)
+        self.set_font('Arial', 'B', 16)
+        self.cell(0, 7, 'MINASSAL - DISTRIBUIDORA', ln=1)
+        
+        self.set_x(50)
+        self.set_font('Arial', 'B', 10)
+        self.set_text_color(100, 100, 100)
+        self.cell(0, 5, 'DESDE 1986', ln=1)
+        
+        self.set_x(50)
+        self.set_font('Arial', '', 11)
+        self.set_text_color(0, 0, 0)
+        self.cell(0, 6, f'Recibo de Material | ID: {id_recibo}', ln=1)
+        
+        y_atual = self.get_y()
+        y_apos_logo = y_start + 25 
+        if y_atual < y_apos_logo:
+            self.set_y(y_apos_logo)
+        else:
+            self.ln(2)
+        
+        self.set_font('Arial', 'B', 12)
+        self.set_fill_color(220, 220, 220)
+        self.cell(0, 8, via, ln=1, align='C', fill=True)
+        self.ln(4)
+        
+        nome = str(cliente['NOME']).strip().encode('latin-1', 'replace').decode('latin-1')
+        endereco = str(cliente['ENDEREÇO']).strip().encode('latin-1', 'replace').decode('latin-1')
+        bairro = str(cliente['BAIRRO']).strip().encode('latin-1', 'replace').decode('latin-1')
+        cidade = str(cliente['CIDADE']).strip().encode('latin-1', 'replace').decode('latin-1')
+        uf = str(cliente['UF']).strip()
+        codigo = str(cliente['CÓDIGO']).strip()
+        filial_formatada = filial.encode('latin-1', 'replace').decode('latin-1')
+        end_completo = f'{endereco} - Bairro: {bairro} - {cidade}/{uf}'
+        
+        self.set_x(10)
+        self.set_font('Arial', 'B', 10)
+        self.cell(20, 6, 'CLIENTE:', ln=0)
+        self.set_font('Arial', '', 10)
+        self.cell(0, 6, f'{codigo} - {nome}', ln=1)
+        
+        self.set_x(10)
+        self.set_font('Arial', 'B', 10)
+        self.cell(24, 6, 'ENDERECO:', ln=0)
+        self.set_font('Arial', '', 10)
+        self.multi_cell(0, 6, end_completo)
+        
+        self.set_x(10)
+        self.set_font('Arial', 'B', 10)
+        self.cell(12, 6, 'DATA:', ln=0)
+        self.set_font('Arial', '', 10)
+        self.cell(40, 6, f'{data_hora}', ln=0)
+        
+        self.set_font('Arial', 'B', 10)
+        self.cell(16, 6, 'FILIAL:', ln=0)
+        self.set_font('Arial', '', 10)
+        self.cell(0, 6, f'{filial_formatada}', ln=1)
+        
+        self.ln(6)
+        
+        self.set_x(10)
+        self.set_font('Arial', 'B', 10)
+        self.set_fill_color(200, 200, 200)
+        self.cell(160, 8, ' MATERIAL', border=1, fill=True)
+        self.cell(30, 8, 'QTD', border=1, ln=1, align='C', fill=True)
+        
+        self.set_font('Arial', 'B', 10)
+        for it in itens_solicitados:
+            royal_txt = f" [{it['codigo_royal']}]" if it.get("codigo_royal") else ""
+            descricao_item = f" {it['nome']}{royal_txt}".encode('latin-1', 'replace').decode('latin-1')
+            self.set_x(10)
+            self.cell(160, 9, descricao_item, border=1)
+            self.cell(30, 9, f"{int(it['quantidade'])}", border=1, ln=1, align='C')
+        
+        self.ln(18)
+            
+        y_ass = self.get_y()
+        self.set_y(y_ass)
+        self.set_x(10)
+        
+        self.set_font('Arial', '', 10)
+        self.cell(85, 5, '______________________________________', align='C', ln=0)
+        self.cell(20, 5, '', ln=0)
+        self.cell(85, 5, '______________________________________', align='C', ln=1)
+        
+        self.set_x(10)
+        self.set_font('Arial', 'B', 9)
+        self.cell(85, 5, 'LOGISTICA MINASSAL', align='C', ln=0)
+        self.cell(20, 5, '', ln=0)
+        self.cell(85, 5, 'ASSINATURA CLIENTE', align='C', ln=1)
+
+
+# --- 3. INTERFACE ---
+st.title("📦 Emissão Rápida - Displays")
+
+tela_atual = st.radio(
+    "Tela:",
+    ["🚀 Emissão Rápida", "📊 Estoque e Saídas por Filial"],
+    horizontal=True,
+    key="tela_atual_radio"
+)
+st.divider()
+
+dados_displays = carregar_e_sincronizar_displays()
+lista_displays = [item["nome"] for item in dados_displays]
+presets_email = carregar_presets_json()
+saidas_atuais = carregar_saidas_json()
+
+# --- TELA EXCLUSIVA: ESTOQUE E SAÍDAS POR FILIAL ---
+if tela_atual == "📊 Estoque e Saídas por Filial":
+    st.subheader("📊 Estoque e Saídas por Filial")
+    filial_visao = st.selectbox("Selecione a Filial:", ["Todas"] + TODAS_FILIAIS, key="visao_filial_sel")
+
+    linhas_estoque = []
+    filiais_alvo = TODAS_FILIAIS if filial_visao == "Todas" else [filial_visao]
+    for item in dados_displays:
+        saldos = item.get("saldos_por_filial", {})
+        for fl in filiais_alvo:
+            linhas_estoque.append({
+                "Código Royal": item.get("codigo_royal", ""),
+                "Display": item.get("nome", ""),
+                "Filial": fl,
+                "Saldo Atual": int(saldos.get(fl, 0))
+            })
+
+    df_est_visao = pd.DataFrame(linhas_estoque)
+    total_estoque_visao = int(df_est_visao["Saldo Atual"].sum()) if not df_est_visao.empty else 0
+
+    st.markdown("### 📦 Estoque Atual")
+    st.caption(f"Filial: **{filial_visao}**  |  Total em estoque: **{total_estoque_visao}**")
+    if df_est_visao.empty:
+        st.info("Nenhum display cadastrado.")
+    else:
+        st.dataframe(df_est_visao, use_container_width=True, hide_index=True)
+
+    st.divider()
+    st.markdown("### 📤 Saídas Registradas")
+
+    if not saidas_atuais:
+        st.info("Nenhuma saída registrada.")
+    else:
+        df_saidas_visao = pd.DataFrame(saidas_atuais)
+        if filial_visao != "Todas" and "filial" in df_saidas_visao.columns:
+            df_saidas_visao = df_saidas_visao[df_saidas_visao["filial"] == filial_visao]
+
+        total_saidas_qtd = int(df_saidas_visao["quantidade"].sum()) if not df_saidas_visao.empty and "quantidade" in df_saidas_visao.columns else 0
+        st.caption(f"Filial: **{filial_visao}**  |  Registros de saída: **{len(df_saidas_visao)}**  |  Total que saiu: **{total_saidas_qtd}**")
+
+        if df_saidas_visao.empty:
+            st.info(f"Nenhuma saída registrada para {filial_visao}.")
+        else:
+            colunas_saidas = [c for c in ["data_hora", "id_recibo", "codigo_royal", "display", "quantidade", "filial", "codigo_cliente", "nome_cliente", "observacao"] if c in df_saidas_visao.columns]
+            st.dataframe(df_saidas_visao[colunas_saidas].iloc[::-1], use_container_width=True, hide_index=True)
+
+    st.stop()
+
+# --- TELA PRINCIPAL: EMISSÃO RÁPIDA ---
+if not os.path.exists("logo.png") and not os.path.exists("logo.jpg"):
+    alerta_aviso("⚠️ O logotipo não foi encontrado no sistema. Suba um arquivo com o nome 'logo.png' ou 'logo.jpg' no GitHub para que ele apareça no PDF.")
+
+try:
+    df_clientes = carregar_planilha()
+except FileNotFoundError:
+    alerta_erro("❌ O arquivo de clientes não foi encontrado.")
+    st.stop()
+
+# --- TESTE RÁPIDO DE LEITURA DOS ARQUIVOS JSON ---
+with st.expander("🧪 Teste rápido de leitura dos arquivos JSON"):
+    aba_t_saidas, aba_t_disp, aba_t_preset = st.tabs(["📤 Saídas (JSON)", "📦 Displays (JSON)", "✉️ Presets (JSON)"])
+
+    with aba_t_saidas:
+        st.write("Caminho atual:", os.getcwd())
+        st.write("saidas_displays.json existe?", os.path.exists(ARQUIVO_JSON_SAIDAS))
+        if os.path.exists(ARQUIVO_JSON_SAIDAS):
+            st.write(
+                "Última alteração saidas_displays.json:",
+                datetime.fromtimestamp(os.path.getmtime(ARQUIVO_JSON_SAIDAS), TZ_BR).strftime("%d/%m/%Y %H:%M:%S")
+            )
+        st.write("Total de registros em saidas_displays.json:", len(saidas_atuais))
+        st.json(saidas_atuais)
+
+    with aba_t_disp:
+        st.write("displays.json existe?", os.path.exists(ARQUIVO_JSON_DISPLAYS))
+        if os.path.exists(ARQUIVO_JSON_DISPLAYS):
+            st.write(
+                "Última alteração displays.json:",
+                datetime.fromtimestamp(os.path.getmtime(ARQUIVO_JSON_DISPLAYS), TZ_BR).strftime("%d/%m/%Y %H:%M:%S")
+            )
+        st.json(dados_displays)
+
+    with aba_t_preset:
+        st.write("presets_email.json existe?", os.path.exists(ARQUIVO_JSON_PRESETS))
+        if os.path.exists(ARQUIVO_JSON_PRESETS):
+            st.write(
+                "Última alteração presets_email.json:",
+                datetime.fromtimestamp(os.path.getmtime(ARQUIVO_JSON_PRESETS), TZ_BR).strftime("%d/%m/%Y %H:%M:%S")
+            )
+        st.json(presets_email)
+
+if "msg_estoque_atualizado" in st.session_state:
+    alerta_sucesso(st.session_state.pop("msg_estoque_atualizado"))
+
+# --- CADASTRAR DISPLAY, ATUALIZAR ESTOQUE / FOTO E PRESETS DE E-MAIL ---
+with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", expanded="manter_expander_estoque" in st.session_state):
+    aba_cad, aba_est, aba_preset = st.tabs(["➕ Novo / Salvar Display", "🔄 Estoque e Foto", "✉️ Presets de E-mail"])
+
+    with aba_cad:
+        c1, c2 = st.columns([1, 2])
+        with c1:
+            royal_cad = st.text_input("Código Royal:", placeholder="Ex: ROYMMK1234", key="royal_cad_json")
+        with c2:
+            novo_display_input = st.text_input("Nome do material/display:", placeholder="Ex: DISPLAY NOVO MODELO", key="novo_display_json")
+
+        c3, c4 = st.columns([2, 1])
+        with c3:
+            filial_cadastro = st.selectbox("Filial:", TODAS_FILIAIS, key="filial_display_json")
+        with c4:
+            saldo_cadastro = st.number_input("Saldo:", min_value=0, step=1, value=0, key="saldo_display_json")
+
+        st.caption("A imagem será vinculada se o nome do arquivo bater com o Código Royal (ex.: `ROYMMK1234.png`) ou com o nome do display.")
+        foto_cad = st.file_uploader("Upload de foto (será salva como <CODIGO_ROYAL>.png/.jpg):", type=["png", "jpg", "jpeg"], key="foto_cad_json")
+
+        if st.button("💾 Salvar no displays.json", use_container_width=True):
+            if novo_display_input.strip():
+                royal_limpo = royal_cad.strip().upper()
+                caminho_foto = salvar_imagem_upload(foto_cad, royal_limpo) if (foto_cad and royal_limpo) else None
+                if foto_cad and not royal_limpo:
+                    alerta_aviso("⚠️ Informe o Código Royal para salvar a imagem com o nome exato do código.")
+                status = upsert_display_json(royal_limpo, novo_display_input, filial_cadastro, saldo_cadastro, caminho_imagem=caminho_foto)
+                if status == "criado":
+                    st.session_state["msg_estoque_atualizado"] = f"✅ Display cadastrado em {filial_cadastro} com saldo {int(saldo_cadastro)}!"
+                else:
+                    st.session_state["msg_estoque_atualizado"] = f"✅ Display atualizado em {filial_cadastro} com saldo {int(saldo_cadastro)}!"
+                st.session_state["manter_expander_estoque"] = True
+                st.rerun()
+            else:
+                st.warning("Digite o nome do material/display.")
+
+    with aba_est:
+        if not lista_displays:
+            st.info("Nenhum display cadastrado ainda.")
+        else:
+            disp_existente = st.selectbox("Escolha o display já cadastrado:", lista_displays, key="disp_est_sel")
+            item_atual = obter_item_display(dados_displays, disp_existente)
+            royal_atual = item_atual.get("codigo_royal", "") if item_atual else ""
+
+            filial_est = st.selectbox("Filial para atualizar:", TODAS_FILIAIS, key="filial_est_sel")
+            saldo_atual_est = obter_saldo_display(dados_displays, disp_existente, filial_est)
+
+            royal_key = f"royal_est_edit_{_slug_arquivo(disp_existente)}"
+            if royal_key not in st.session_state:
+                st.session_state[royal_key] = royal_atual
+
+            royal_edit = st.text_input("Código Royal:", key=royal_key)
+            royal_para_busca = royal_edit.strip().upper() or royal_atual
+            img_atual = _resolver_imagem_por_codigo_royal(royal_para_busca, nome_display=disp_existente)
+
+            col_res, col_img = st.columns([2, 1])
+            with col_res:
+                st.markdown(
+                    f'<div style="background-color: #EEF4FA; border: 1px solid #BFD4EA; border-radius: 6px; padding: 10px 12px; color: #0D3B66; margin-bottom: 10px;">'
+                    f'<b>Código Royal atual:</b> {royal_atual or "Não informado"}<br>'
+                    f'<b>Saldo atual em {filial_est}:</b> {saldo_atual_est}'
+                    f'</div>',
+                    unsafe_allow_html=True
+                )
+            with col_img:
+                if img_atual and os.path.exists(img_atual):
+                    st.image(img_atual, caption=f"Imagem: {os.path.basename(img_atual)}", width=130)
+                else:
+                    st.caption(f"Sem foto encontrada para `{royal_para_busca or disp_existente}`.")
+
+            foto_edit = st.file_uploader("Upload de foto (salva com o nome exato do Código Royal):", type=["png", "jpg", "jpeg"], key=f"foto_est_edit_{_slug_arquivo(disp_existente)}")
+            tipo_ajuste = st.radio("Como deseja atualizar o saldo?", ["Somar entrada (+)", "Definir saldo exato (=)"], horizontal=True, key="tipo_ajuste_est")
+
+            if tipo_ajuste == "Somar entrada (+)":
+                qtd_entrada = st.number_input("Quantidade de entrada:", min_value=0, step=1, value=0, key="qtd_entrada_est")
+                novo_saldo_previsto = saldo_atual_est + int(qtd_entrada)
+            else:
+                novo_saldo_previsto = st.number_input("Novo saldo exato:", min_value=0, step=1, value=saldo_atual_est, key="novo_saldo_exato_est")
+
+            st.caption(f"Prévia após salvar: **{saldo_atual_est}** → **{int(novo_saldo_previsto)}** em **{filial_est}**")
+
+            confirmar_ajuste = st.checkbox("Confirmo a atualização no displays.json", key="conf_ajuste_est")
+            if st.button("🔄 Atualizar Estoque / Foto", use_container_width=True):
+                if not confirmar_ajuste:
+                    st.warning("Marque a caixa de confirmação antes de salvar.")
+                else:
+                    if foto_edit and not royal_para_busca:
+                        alerta_aviso("⚠️ Informe o Código Royal antes de salvar a imagem.")
+                    nova_img = salvar_imagem_upload(foto_edit, royal_para_busca) if (foto_edit and royal_para_busca) else None
+                    atualizar_estoque_existente(
+                        nome_display=disp_existente,
+                        filial=filial_est,
+                        novo_saldo=int(novo_saldo_previsto),
+                        novo_codigo_royal=royal_edit,
+                        caminho_imagem=nova_img
+                    )
+                    st.session_state["msg_estoque_atualizado"] = (
+                        f"✅ Atualizado! '{disp_existente}' em {filial_est}: "
+                        f"{saldo_atual_est} → {int(novo_saldo_previsto)}."
+                    )
+                    st.session_state["manter_expander_estoque"] = True
+                    st.rerun()
+
+    with aba_preset:
+        st.caption("Variáveis disponíveis: `{codigo}`, `{cliente}`, `{endereco}`, `{filial}`, `{itens}`, `{observacao}`")
+        titulos_presets = ["-- Novo Preset --"] + [p["titulo"] for p in presets_email]
+        escolha_preset_edit = st.selectbox("Editar preset existente ou criar novo:", titulos_presets, key="preset_edit_sel")
+
+        if escolha_preset_edit == "-- Novo Preset --":
+            titulo_preset_input = st.text_input("Título do Preset:", placeholder="Ex: Envio promocional de vitrine", key="titulo_preset_novo")
+            texto_preset_input = st.text_area(
+                "Texto do E-mail:",
+                value=(
+                    "Por favor, quando possível, vai ter um pedido para este cliente:\n"
+                    "<b>{codigo} - {cliente}</b>\n"
+                    "<b>Endereço de Entrega:</b> {endereco}\n\n"
+                    "Poderia enviar os itens abaixo com a carga por favor?\n"
+                    "{itens}"
+                ),
+                height=160,
+                key="texto_preset_novo"
+            )
+        else:
+            preset_obj = next((p for p in presets_email if p["titulo"] == escolha_preset_edit), {"titulo": "", "texto": ""})
+            titulo_preset_input = st.text_input("Título do Preset:", value=preset_obj["titulo"], key="titulo_preset_existente")
+            texto_preset_input = st.text_area("Texto do E-mail:", value=preset_obj["texto"], height=160, key="texto_preset_existente")
+
+        if st.button("💾 Salvar Preset de E-mail", use_container_width=True):
+            if titulo_preset_input.strip() and texto_preset_input.strip():
+                status_p = upsert_preset_json(titulo_preset_input, texto_preset_input)
+                st.session_state["msg_estoque_atualizado"] = f"✅ Preset '{titulo_preset_input.strip()}' {status_p} em {ARQUIVO_JSON_PRESETS}!"
+                st.session_state["manter_expander_estoque"] = True
+                st.rerun()
+            else:
+                st.warning("Preencha o título e o texto do preset.")
+
+if "manter_expander_estoque" in st.session_state:
+    del st.session_state["manter_expander_estoque"]
+
+# --- CONSULTA DO QUE JÁ SAIU (A PARTIR DE HOJE) ---
+with st.expander("📊 Consultar Saídas de Displays (A partir de hoje)"):
+    if not saidas_atuais:
+        st.info("Nenhuma saída real registrada a partir de hoje ainda.")
+    else:
+        df_saidas = pd.DataFrame(saidas_atuais)
+
+        f1, f2 = st.columns(2)
+        with f1:
+            filtro_filial = st.selectbox("Filtrar por Filial:", ["Todas"] + TODAS_FILIAIS, key="filtro_saida_filial")
+        with f2:
+            opcoes_disp_saida = sorted(df_saidas["display"].dropna().unique().tolist()) if "display" in df_saidas.columns else []
+            filtro_display = st.selectbox("Filtrar por Display:", ["Todos"] + opcoes_disp_saida, key="filtro_saida_display")
+
+        busca_texto = st.text_input("Buscar por Cód. Royal, Cliente ou ID do Recibo:", placeholder="Ex: 17129 ou PET MANIA", key="busca_saida_texto").strip().lower()
+
+        df_filtrado = df_saidas.copy()
+        if filtro_filial != "Todas" and "filial" in df_filtrado.columns:
+            df_filtrado = df_filtrado[df_filtrado["filial"] == filtro_filial]
+        if filtro_display != "Todos" and "display" in df_filtrado.columns:
+            df_filtrado = df_filtrado[df_filtrado["display"] == filtro_display]
+        if busca_texto:
+            mask_s = (
+                df_filtrado.get("codigo_royal", pd.Series("", index=df_filtrado.index)).astype(str).str.lower().str.contains(busca_texto, na=False)
+                | df_filtrado.get("nome_cliente", pd.Series("", index=df_filtrado.index)).astype(str).str.lower().str.contains(busca_texto, na=False)
+                | df_filtrado.get("codigo_cliente", pd.Series("", index=df_filtrado.index)).astype(str).str.lower().str.contains(busca_texto, na=False)
+                | df_filtrado.get("id_recibo", pd.Series("", index=df_filtrado.index)).astype(str).str.lower().str.contains(busca_texto, na=False)
+            )
+            df_filtrado = df_filtrado[mask_s]
+
+        total_qtd_saiu = int(df_filtrado["quantidade"].sum()) if not df_filtrado.empty and "quantidade" in df_filtrado.columns else 0
+        st.caption(f"Registros encontrados: **{len(df_filtrado)}**  |  Total de unidades que saíram: **{total_qtd_saiu}**")
+
+        colunas_exibir = [c for c in ["data_hora", "id_recibo", "codigo_royal", "display", "quantidade", "filial", "codigo_cliente", "nome_cliente", "observacao"] if c in df_filtrado.columns]
+        if colunas_exibir:
+            st.dataframe(df_filtrado[colunas_exibir].iloc[::-1], use_container_width=True, hide_index=True)
+        else:
+            st.dataframe(df_filtrado.iloc[::-1], use_container_width=True, hide_index=True)
+
+# --- SISTEMA DE BUSCA ---
+cliente = None
+codigo_int = None
+
+st.subheader("1. Buscar Cliente")
+tipo_busca = st.radio("Como deseja buscar?", ["Por Código", "Por Nome / Fantasia"], horizontal=True)
+
+if tipo_busca == "Por Código":
+    codigo_input = st.text_input("Digite o Código do Cliente (Apenas números):", placeholder="Ex: 17129")
+    if codigo_input:
+        if not codigo_input.isdigit():
+            alerta_aviso("⚠️ Digite apenas números no código.")
+        else:
+            codigo_int = int(codigo_input)
+            cliente_linha = df_clientes[df_clientes['CÓDIGO'] == codigo_int]
+            if cliente_linha.empty:
+                alerta_erro("❌ Cliente não encontrado. Verifique o código.")
+            else:
+                cliente = cliente_linha.iloc[0]
+
+elif tipo_busca == "Por Nome / Fantasia":
+    nome_input = st.text_input("Digite parte do Nome ou Fantasia:", placeholder="Ex: PET MANIA")
+    if nome_input:
+        mask = df_clientes['NOME'].astype(str).str.contains(nome_input, case=False, na=False) | \
+               df_clientes['NOME FANTASIA'].astype(str).str.contains(nome_input, case=False, na=False)
+        resultados = df_clientes[mask]
+        
+        if resultados.empty:
+            alerta_erro("❌ Nenhum cliente encontrado com esse nome.")
+        else:
+            opcoes = ["-- Selecione o cliente na lista --"] + resultados.apply(lambda row: f"{row['CÓDIGO']} - {row['NOME']} ({row['CIDADE']}/{row['UF']})", axis=1).tolist()
+            cliente_selecionado = st.selectbox("Selecione o cliente correto:", opcoes)
+            
+            if cliente_selecionado != "-- Selecione o cliente na lista --":
+                codigo_int = int(cliente_selecionado.split(" - ")[0])
+                cliente = df_clientes[df_clientes['CÓDIGO'] == codigo_int].iloc[0]
+
+# --- PROCESSAMENTO APÓS ENCONTRAR O CLIENTE ---
+if cliente is not None and codigo_int is not None:
+    nome_formatado_cliente = str(cliente["NOME"]).strip()
+    endereco_completo = f"{cliente.get('ENDEREÇO', '-')}, {cliente.get('BAIRRO', '-')} - {cliente.get('CIDADE', '-')} / {cliente.get('UF', '-')}"
+    uf_cliente = str(cliente.get('UF', '')).strip().upper()
+    
+    alerta_sucesso("✅ Cliente Encontrado!")
+    with st.container():
+        st.markdown(f"""
+        **Código:** {codigo_int}  
+        **Nome:** {nome_formatado_cliente}  
+        **Fantasia:** {cliente.get('NOME FANTASIA', '-')}  
+        **UF:** {uf_cliente}  
+        **Endereço Completo:** {endereco_completo}
+        """)
+    st.divider()
+
+    st.subheader("2. Detalhes do Envio")
+    
+    if uf_cliente == 'MG':
+        opcoes_filial = ["Juiz de Fora", "Poços de Caldas"]
+    elif uf_cliente == 'SP':
+        opcoes_filial = ["São João da Boa Vista", "São José do Rio Preto"]
+    else:
+        opcoes_filial = TODAS_FILIAIS
+
+    filial_selecionada = st.selectbox("Selecione a Filial de Faturamento:", opcoes_filial)
+
+    displays_escolhidos = st.multiselect(
+        "Selecione um ou mais materiais para enviar:",
+        options=lista_displays,
+        default=[lista_displays[0]] if lista_displays else []
+    )
+
+    itens_solicitados = []
+    for nome_disp in displays_escolhidos:
+        item_obj = obter_item_display(dados_displays, nome_disp) or {}
+        royal_d = str(item_obj.get("codigo_royal", "") or "").strip().upper()
+        saldo_d = obter_saldo_display(dados_displays, nome_disp, filial_selecionada)
+        img_d = _resolver_imagem_por_codigo_royal(royal_d, nome_display=nome_disp)
+
+        col_d1, col_d2, col_d3 = st.columns([3, 1, 1])
+        with col_d1:
+            st.markdown(f"**{nome_disp}**  \nCód. Royal: `{royal_d or '-'}` | Saldo em {filial_selecionada}: **{saldo_d}**")
+        with col_d2:
+            qtd_item = st.number_input("Qtd:", min_value=1, step=1, value=1, key=f"qtd_{_slug_arquivo(nome_disp)}")
+        with col_d3:
+            if img_d and os.path.exists(img_d):
+                st.image(img_d, width=70)
+
+        if saldo_d < int(qtd_item):
+            alerta_aviso(f"⚠️ Saldo insuficiente para '{nome_disp}' em {filial_selecionada} (Saldo: {saldo_d} | Qtd: {int(qtd_item)}).")
+
+        itens_solicitados.append({
+            "nome": nome_disp,
+            "codigo_royal": royal_d,
+            "quantidade": int(qtd_item),
+            "saldo_atual": saldo_d,
+            "imagem": img_d
+        })
+
+    titulos_disponiveis = [p["titulo"] for p in presets_email]
+    preset_selecionado_titulo = st.selectbox("Preset de Texto do E-mail:", titulos_disponiveis, key="preset_envio_sel")
+    preset_base_texto = next((p["texto"] for p in presets_email if p["titulo"] == preset_selecionado_titulo), "")
+
+    observacao = st.text_input("📝 Observações para a logística (Opcional):", placeholder="Ex: Entregar apenas no período da tarde")
+    
+    modo_envio = st.radio("Selecione o Modo de Envio:", [
+        "🚀 Envio Real (Valendo)",
+        "📢 Teste para a Filial (Para a filial - com aviso de IGNORAR)",
+        "🔒 Teste Fechado (Só para mim - com aviso)"
+    ])
+    
+    emails_filial_base = EMAILS_FILIAIS[filial_selecionada].copy()
+    cc_base = MEUS_EMAILS.copy()
+    if filial_selecionada == "Poços de Caldas":
+        cc_base.append("financeiro@minassal.com.br")
+        
+    if modo_envio == "🔒 Teste Fechado (Só para mim - com aviso)":
+        display_to = MEUS_EMAILS.copy()
+        display_cc = []
+    else:
+        display_to = emails_filial_base
+        display_cc = cc_base
+        
+    st.info(f"**Destinatários Principais (Para):**\n\n{', '.join(display_to)}\n\n**Em Cópia (CC):**\n\n{', '.join(display_cc) if display_cc else 'Nenhuma'}")
+    
+    if st.button("3. Gerar e Enviar E-mail"):
+        if not itens_solicitados:
+            alerta_aviso("⚠️ Selecione pelo menos um material antes de gerar e enviar.")
+        elif "EMAIL_REMETENTE" not in st.secrets or "SENHA_REMETENTE" not in st.secrets:
+            alerta_erro("❌ Credenciais (Secrets) não cadastradas no Streamlit.")
+        else:
+            with st.spinner("Gerando recibo e disparando e-mail..."):
+                
+                pdf = ReciboPDF()
+                
+                pdf.add_page()
+                agora = agora_br()
+                data_hora = agora.strftime("%d/%m/%Y %H:%M")
+                id_recibo = agora.strftime("%y%m%d%H%M%S") 
+                pdf.criar_via('VIA CLIENTE', cliente, id_recibo, data_hora, filial_selecionada, itens_solicitados)
+                
+                pdf.add_page()
+                pdf.criar_via('VIA MINASSAL', cliente, id_recibo, data_hora, filial_selecionada, itens_solicitados)
+                
+                nome_arquivo = f"Recibo_{codigo_int}.pdf"
+                pdf.output(nome_arquivo)
+
+                nomes_resumo = ", ".join([f"{it['quantidade']}x {it['nome'].lower()}" for it in itens_solicitados])
+                assunto = f'Envio de {nomes_resumo} para o cliente "{nome_formatado_cliente} - {endereco_completo}"'
+                
+                is_test = modo_envio != "🚀 Envio Real (Valendo)"
+                
+                sucesso = enviar_email_gmail(
+                    destinatarios=display_to, 
+                    cc_list=display_cc, 
+                    assunto=assunto, 
+                    nome_cliente=nome_formatado_cliente,
+                    codigo_cliente=codigo_int,
+                    endereco_completo=endereco_completo,
+                    filial=filial_selecionada,
+                    caminho_pdf=nome_arquivo, 
+                    itens_solicitados=itens_solicitados,
+                    preset_texto=preset_base_texto,
+                    observacao=observacao, 
+                    is_test=is_test
+                )
+                
+                if sucesso:
+                    if modo_envio == "🔒 Teste Fechado (Só para mim - com aviso)":
+                        alerta_sucesso("✅ TESTE FECHADO: Recibo gerado e e-mail enviado APENAS para os seus e-mails (saldo não alterado).")
+                    elif modo_envio == "📢 Teste para a Filial (Para a filial - com aviso de IGNORAR)":
+                        alerta_sucesso(f"✅ TESTE PARA A FILIAL: E-mail enviado para ({filial_selecionada}) com o AVISO DE TESTE no assunto e corpo (saldo não alterado).")
+                    else:
+                        resumo_saldos = []
+                        for it in itens_solicitados:
+                            novo_saldo = baixar_saldo_display(it["nome"], filial_selecionada, qtd=it["quantidade"])
+                            registrar_saida_json({
+                                "data_hora": data_hora,
+                                "id_recibo": id_recibo,
+                                "codigo_royal": it["codigo_royal"],
+                                "display": it["nome"],
+                                "quantidade": it["quantidade"],
+                                "filial": filial_selecionada,
+                                "codigo_cliente": int(codigo_int),
+                                "nome_cliente": nome_formatado_cliente,
+                                "observacao": observacao.strip()
+                            })
+                            resumo_saldos.append(f"{it['nome']}: saldo {novo_saldo}")
+                        alerta_sucesso(
+                            f"✅ ENVIO REAL CONCLUÍDO! Saídas registradas para ({filial_selecionada}) — "
+                            f"{' | '.join(resumo_saldos)}."
+                        )
