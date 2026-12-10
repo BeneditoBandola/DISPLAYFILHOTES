@@ -333,6 +333,37 @@ def atualizar_estoque_existente(nome_display, filial, novo_saldo=None, acrescimo
             return True
     return False
 
+def atualizar_saldos_multiplas_filiais(nome_display, valores_por_filial, modo="somar"):
+    """Atualiza apenas as filiais informadas (valores numéricos não nulos); ignora as deixadas em branco/None."""
+    dados = carregar_e_sincronizar_displays()
+    alteracoes = []
+    for item in dados:
+        if item["nome"] == nome_display:
+            saldos = item.setdefault("saldos_por_filial", {f: 0 for f in TODAS_FILIAIS})
+            for filial, val in valores_por_filial.items():
+                if val is None:
+                    continue
+                atual = int(saldos.get(filial, 0))
+                if modo == "somar":
+                    if int(val) == 0:
+                        continue
+                    novo = max(0, atual + int(val))
+                else:
+                    novo = max(0, int(val))
+                saldos[filial] = novo
+                alteracoes.append(f"{filial}: {atual} -> {novo}")
+            salvar_displays_json(dados)
+            return True, alteracoes
+    return False, alteracoes
+
+def _parse_valor_opcional_enter(texto_val):
+    txt = str(texto_val or "").strip()
+    if txt == "":
+        return None
+    if txt.lstrip("-").isdigit():
+        return int(txt)
+    return None
+
 def baixar_saldo_display(nome_display, filial, qtd=1):
     dados = carregar_e_sincronizar_displays()
     for item in dados:
@@ -782,7 +813,12 @@ if "msg_estoque_atualizado" in st.session_state:
 
 # --- CADASTRAR DISPLAY, ATUALIZAR ESTOQUE / FOTO E PRESETS DE E-MAIL ---
 with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", expanded="manter_expander_estoque" in st.session_state):
-    aba_cad, aba_est, aba_preset = st.tabs(["➕ Novo / Salvar Display", "🔄 Estoque e Foto", "✉️ Presets de E-mail"])
+    aba_cad, aba_inc_lote, aba_est, aba_preset = st.tabs([
+        "➕ Novo / Salvar Display",
+        "📥 Incluir Saldo por Filial",
+        "🔄 Estoque e Foto",
+        "✉️ Presets de E-mail"
+    ])
 
     with aba_cad:
         c1, c2 = st.columns([1, 2])
@@ -815,6 +851,42 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
                 st.rerun()
             else:
                 st.warning("Digite o nome do material/display.")
+
+    with aba_inc_lote:
+        if not lista_displays:
+            st.info("Nenhum display cadastrado ainda.")
+        else:
+            disp_lote = st.selectbox("Escolha o display para incluir saldo:", lista_displays, key="disp_lote_sel")
+            modo_lote = st.radio(
+                "Operação para os valores preenchidos:",
+                ["Somar saldo (+)", "Definir saldo exato (=)"],
+                horizontal=True,
+                key="modo_lote_radio"
+            )
+            st.caption("Deixe em branco e pressione Tab/Enter em uma filial para desconsiderá-la.")
+
+            item_lote = obter_item_display(dados_displays, disp_lote) or {}
+            saldos_atuais_lote = item_lote.get("saldos_por_filial", {})
+
+            entradas_filiais = {}
+            for fl in TODAS_FILIAIS:
+                atual_fl = int(saldos_atuais_lote.get(fl, 0))
+                txt_val = st.text_input(
+                    f"{fl} (Saldo atual: {atual_fl})",
+                    placeholder="Em branco = desconsiderar",
+                    key=f"inc_saldo_{_slug_arquivo(disp_lote)}_{_slug_arquivo(fl)}"
+                )
+                entradas_filiais[fl] = _parse_valor_opcional_enter(txt_val)
+
+            if st.button("📥 Incluir Saldo", use_container_width=True, key="btn_incluir_saldo_lote"):
+                modo_op = "somar" if modo_lote.startswith("Somar") else "definir"
+                ok, resumo_alt = atualizar_saldos_multiplas_filiais(disp_lote, entradas_filiais, modo=modo_op)
+                if ok and resumo_alt:
+                    st.session_state["msg_estoque_atualizado"] = f"✅ Saldos atualizados para '{disp_lote}': " + " | ".join(resumo_alt)
+                elif ok:
+                    st.session_state["msg_estoque_atualizado"] = f"ℹ️ Nenhuma filial alterada para '{disp_lote}' (todas deixadas em branco/zero)."
+                st.session_state["manter_expander_estoque"] = True
+                st.rerun()
 
     with aba_est:
         if not lista_displays:
