@@ -245,14 +245,23 @@ def salvar_displays_json(dados):
     with open(ARQUIVO_JSON_DISPLAYS, "w", encoding="utf-8") as f:
         json.dump(dados, f, ensure_ascii=False, indent=2)
 
-def salvar_imagem_upload(uploaded_file, codigo_royal):
-    codigo_limpo = str(codigo_royal or "").strip().upper()
-    if not uploaded_file or not codigo_limpo:
+def salvar_imagem_upload(uploaded_file, codigo_royal, nome_display=None):
+    if not uploaded_file:
         return None
     ext = os.path.splitext(uploaded_file.name)[1].lower()
     if ext not in [".png", ".jpg", ".jpeg"]:
         ext = ".png"
-    caminho = f"{codigo_limpo}{ext}"
+
+    codigo_limpo = str(codigo_royal or "").strip().upper()
+    if codigo_limpo:
+        base_nome = codigo_limpo
+    else:
+        nome_limpo = _normalizar_nome_comparacao(nome_display)
+        if not nome_limpo:
+            return None
+        base_nome = nome_limpo
+
+    caminho = f"{base_nome}{ext}"
     with open(caminho, "wb") as f:
         f.write(uploaded_file.getbuffer())
     return caminho
@@ -334,7 +343,6 @@ def atualizar_estoque_existente(nome_display, filial, novo_saldo=None, acrescimo
     return False
 
 def atualizar_saldos_multiplas_filiais(nome_display, valores_por_filial, modo="somar"):
-    """Atualiza apenas as filiais informadas (valores numéricos não nulos); ignora as deixadas em branco/None."""
     dados = carregar_e_sincronizar_displays()
     alteracoes = []
     for item in dados:
@@ -834,14 +842,12 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
             saldo_cadastro = st.number_input("Saldo:", min_value=0, step=1, value=0, key="saldo_display_json")
 
         st.caption("A imagem será vinculada se o nome do arquivo bater com o Código Royal (ex.: `ROYMMK1234.png`) ou com o nome do display.")
-        foto_cad = st.file_uploader("Upload de foto (será salva como <CODIGO_ROYAL>.png/.jpg):", type=["png", "jpg", "jpeg"], key="foto_cad_json")
+        foto_cad = st.file_uploader("Upload de foto:", type=["png", "jpg", "jpeg"], key="foto_cad_json")
 
         if st.button("💾 Salvar no displays.json", use_container_width=True):
             if novo_display_input.strip():
                 royal_limpo = royal_cad.strip().upper()
-                caminho_foto = salvar_imagem_upload(foto_cad, royal_limpo) if (foto_cad and royal_limpo) else None
-                if foto_cad and not royal_limpo:
-                    alerta_aviso("⚠️ Informe o Código Royal para salvar a imagem com o nome exato do código.")
+                caminho_foto = salvar_imagem_upload(foto_cad, royal_limpo, nome_display=novo_display_input)
                 status = upsert_display_json(royal_limpo, novo_display_input, filial_cadastro, saldo_cadastro, caminho_imagem=caminho_foto)
                 if status == "criado":
                     st.session_state["msg_estoque_atualizado"] = f"✅ Display cadastrado em {filial_cadastro} com saldo {int(saldo_cadastro)}!"
@@ -922,7 +928,7 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
                 else:
                     st.caption(f"Sem foto encontrada para `{royal_para_busca or disp_existente}`.")
 
-            foto_edit = st.file_uploader("Upload de foto (salva com o nome exato do Código Royal):", type=["png", "jpg", "jpeg"], key=f"foto_est_edit_{_slug_arquivo(disp_existente)}")
+            foto_edit = st.file_uploader("Upload de foto:", type=["png", "jpg", "jpeg"], key=f"foto_est_edit_{_slug_arquivo(disp_existente)}")
             tipo_ajuste = st.radio("Como deseja atualizar o saldo?", ["Somar entrada (+)", "Definir saldo exato (=)"], horizontal=True, key="tipo_ajuste_est")
 
             if tipo_ajuste == "Somar entrada (+)":
@@ -938,9 +944,7 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
                 if not confirmar_ajuste:
                     st.warning("Marque a caixa de confirmação antes de salvar.")
                 else:
-                    if foto_edit and not royal_para_busca:
-                        alerta_aviso("⚠️ Informe o Código Royal antes de salvar a imagem.")
-                    nova_img = salvar_imagem_upload(foto_edit, royal_para_busca) if (foto_edit and royal_para_busca) else None
+                    nova_img = salvar_imagem_upload(foto_edit, royal_para_busca, nome_display=disp_existente) if foto_edit else None
                     atualizar_estoque_existente(
                         nome_display=disp_existente,
                         filial=filial_est,
