@@ -1,1 +1,13 @@
-[]
+[
+  {
+    "data_hora": "11/12/2026 10:07",
+    "tipo_operacao": "Novo Cadastro",
+    "codigo_royal": "ROYMMK1032",
+    "display": "AC ACC VDF URINARY S/O 60G VALIDADE 01/02/2027",
+    "filial": "São João da Boa Vista",
+    "saldo_anterior": 0,
+    "diferenca": 47,
+    "saldo_novo": 47,
+    "observacao": "TESTE"
+  }
+]
