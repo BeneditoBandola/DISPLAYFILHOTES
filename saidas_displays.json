@@ -42,5 +42,41 @@
     "codigo_cliente": 628,
     "nome_cliente": "COMAV COMERCIAL AGRO PECUARIA LTDA",
     "observacao": "Favor enviar quando houver entregas para o cliente, obrigado!"
+  },
+  {
+    "data_hora": "11/12/2026 13:49",
+    "id_recibo": "261211134958",
+    "codigo_royal": "",
+    "display": "FAIXA DE GONDOLA INSTITUCIONAL",
+    "grupo": "GERAL",
+    "quantidade": 10,
+    "filial": "São João da Boa Vista",
+    "codigo_cliente": 24457,
+    "nome_cliente": "CASA PET C LTDA",
+    "observacao": "Favor enviar com o pedido este material, obrigado!"
+  },
+  {
+    "data_hora": "11/12/2026 13:49",
+    "id_recibo": "261211134958",
+    "codigo_royal": "",
+    "display": "WOOBLER A MARCA MAIS RECOMENDADA PELOS MEDICOS VETERINARIOS DO BRASIL",
+    "grupo": "GERAL",
+    "quantidade": 2,
+    "filial": "São João da Boa Vista",
+    "codigo_cliente": 24457,
+    "nome_cliente": "CASA PET C LTDA",
+    "observacao": "Favor enviar com o pedido este material, obrigado!"
+  },
+  {
+    "data_hora": "11/12/2026 13:49",
+    "id_recibo": "261211134958",
+    "codigo_royal": "",
+    "display": "PLACA AQUI TEM ROYAL CANIN",
+    "grupo": "Royal",
+    "quantidade": 1,
+    "filial": "São João da Boa Vista",
+    "codigo_cliente": 24457,
+    "nome_cliente": "CASA PET C LTDA",
+    "observacao": "Favor enviar com o pedido este material, obrigado!"
   }
 ]
