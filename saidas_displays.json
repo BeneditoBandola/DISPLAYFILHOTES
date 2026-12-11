@@ -150,5 +150,41 @@
     "codigo_cliente": 4178,
     "nome_cliente": "LUIZ BENEDICTO CASTELARI",
     "observacao": ""
+  },
+  {
+    "data_hora": "11/12/2026 13:58",
+    "id_recibo": "261211135856",
+    "codigo_royal": "",
+    "display": "FAIXA DE GONDOLA INSTITUCIONAL",
+    "grupo": "GERAL",
+    "quantidade": 10,
+    "filial": "São João da Boa Vista",
+    "codigo_cliente": 12112,
+    "nome_cliente": "EDMILSON ROBSON IGNACIO DE PAULA",
+    "observacao": ""
+  },
+  {
+    "data_hora": "11/12/2026 13:58",
+    "id_recibo": "261211135856",
+    "codigo_royal": "",
+    "display": "WOOBLER A MARCA MAIS RECOMENDADA PELOS MEDICOS VETERINARIOS DO BRASIL",
+    "grupo": "GERAL",
+    "quantidade": 2,
+    "filial": "São João da Boa Vista",
+    "codigo_cliente": 12112,
+    "nome_cliente": "EDMILSON ROBSON IGNACIO DE PAULA",
+    "observacao": ""
+  },
+  {
+    "data_hora": "11/12/2026 13:58",
+    "id_recibo": "261211135856",
+    "codigo_royal": "",
+    "display": "PLACA AQUI TEM ROYAL CANIN",
+    "grupo": "Royal",
+    "quantidade": 1,
+    "filial": "São João da Boa Vista",
+    "codigo_cliente": 12112,
+    "nome_cliente": "EDMILSON ROBSON IGNACIO DE PAULA",
+    "observacao": ""
   }
 ]
