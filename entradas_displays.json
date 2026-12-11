@@ -533,5 +533,17 @@
     "diferenca": -47,
     "saldo_novo": 0,
     "observacao": "Item excluído do cadastro"
+  },
+  {
+    "data_hora": "11/12/2026 14:25",
+    "tipo_operacao": "Ajuste de Saldo Exato (=)",
+    "codigo_royal": "ROYMMK2982",
+    "display": "DISPLAY DE CHÃO FLEX 536 4B",
+    "grupo": "Royal",
+    "filial": "São José do Rio Preto",
+    "saldo_anterior": 1,
+    "diferenca": 10,
+    "saldo_novo": 11,
+    "observacao": "Grupo: Royal"
   }
 ]
