@@ -485,5 +485,17 @@
     "diferenca": 0,
     "saldo_novo": 4,
     "observacao": "Grupo: Royal"
+  },
+  {
+    "data_hora": "11/12/2026 14:22",
+    "tipo_operacao": "Entrada de Estoque (+)",
+    "codigo_royal": "ROYMMK2982",
+    "display": "DISPLAY DE CHÃO FLEX 536 4B",
+    "grupo": "Royal",
+    "filial": "São João da Boa Vista",
+    "saldo_anterior": 40,
+    "diferenca": 0,
+    "saldo_novo": 40,
+    "observacao": "Grupo: Royal"
   }
 ]
