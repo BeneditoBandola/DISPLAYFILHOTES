@@ -1,0 +1,10 @@
+[
+  {
+    "titulo": "Envio padrão com a carga",
+    "texto": "Por favor, quando possível, vai ter um pedido para este cliente:\n<b>{codigo} - {cliente}</b>\n<b>Endereço de Entrega:</b> {endereco}\n\nPoderia enviar os itens abaixo com a carga por favor?\n{itens}"
+  },
+  {
+    "titulo": "Envio urgente / prioridade na rota",
+    "texto": "Por favor, atenção especial para este cliente:\n<b>{codigo} - {cliente}</b>\n<b>Endereço de Entrega:</b> {endereco}\n\nSolicitamos o envio prioritário dos materiais abaixo com a carga:\n{itens}"
+  }
+]
