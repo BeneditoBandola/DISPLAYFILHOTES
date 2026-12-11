@@ -497,5 +497,17 @@
     "diferenca": 0,
     "saldo_novo": 40,
     "observacao": "Grupo: Royal"
+  },
+  {
+    "data_hora": "11/12/2026 14:22",
+    "tipo_operacao": "Entrada de Estoque (+)",
+    "codigo_royal": "",
+    "display": "FAIXA DE GONDOLA INSTITUCIONAL",
+    "grupo": "Royal",
+    "filial": "São João da Boa Vista",
+    "saldo_anterior": 3900,
+    "diferenca": 0,
+    "saldo_novo": 3900,
+    "observacao": "Grupo: Royal"
   }
 ]
