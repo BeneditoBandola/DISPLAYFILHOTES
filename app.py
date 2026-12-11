@@ -22,6 +22,13 @@ from email import encoders
 
 st.set_page_config(page_title="Emissão de Recibos MPDV", layout="centered")
 
+PASTA_APP = os.path.dirname(os.path.abspath(__file__))
+
+def _caminho_local(caminho_arquivo):
+    if os.path.isabs(caminho_arquivo):
+        return caminho_arquivo
+    return os.path.join(PASTA_APP, caminho_arquivo.lstrip("./"))
+
 TZ_BR = ZoneInfo("America/Sao_Paulo")
 
 def agora_br():
@@ -381,17 +388,18 @@ def _converter_float_coordenada(val):
     except ValueError:
         return None
 
-@st.cache_data
+@st.cache_data(ttl=60, show_spinner=False)
 def carregar_coordenadas_clientes_xlsx(caminho_xlsx=ARQUIVO_XLSX_COORDENADAS):
-    if not os.path.exists(caminho_xlsx):
-        return {}
+    caminho_real = _caminho_local(caminho_xlsx)
+    if not os.path.exists(caminho_real):
+        return {}, "arquivo_nao_encontrado"
     try:
-        xls = pd.ExcelFile(caminho_xlsx)
+        xls = pd.ExcelFile(caminho_real, engine="openpyxl")
         nome_aba = "Sheet1" if "Sheet1" in xls.sheet_names else xls.sheet_names[0]
-        df_c = pd.read_excel(caminho_xlsx, sheet_name=nome_aba)
+        df_c = pd.read_excel(caminho_real, sheet_name=nome_aba, engine="openpyxl")
         df_c.columns = df_c.columns.str.strip()
         if "CODIGO" not in df_c.columns or "LATITUDE" not in df_c.columns or "LONGITUDE" not in df_c.columns:
-            return {}
+            return {}, "colunas_ausentes"
 
         mapa_coords = {}
         for _, row in df_c.iterrows():
@@ -404,9 +412,9 @@ def carregar_coordenadas_clientes_xlsx(caminho_xlsx=ARQUIVO_XLSX_COORDENADAS):
                     mapa_coords[cod_int] = (lat_v, lon_v)
                 except ValueError:
                     continue
-        return mapa_coords
-    except Exception:
-        return {}
+        return mapa_coords, "ok"
+    except Exception as e:
+        return {}, f"erro_leitura: {e}"
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def _geocodificar_endereco_cache(consulta_texto):
@@ -662,13 +670,16 @@ def _github_headers(token):
     }
 
 def _escrever_bytes_atomico(caminho_arquivo, conteudo_bytes):
-    pasta = os.path.dirname(caminho_arquivo)
+    caminho_final = _caminho_local(caminho_arquivo)
+    pasta = os.path.dirname(caminho_final)
     if pasta:
         os.makedirs(pasta, exist_ok=True)
-    tmp_path = f"{caminho_arquivo}.tmp"
+    tmp_path = f"{caminho_final}.{os.getpid()}.tmp"
     with open(tmp_path, "wb") as f:
         f.write(conteudo_bytes)
-    os.replace(tmp_path, caminho_arquivo)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, caminho_final)
 
 def _enviar_bytes_github(caminho_repo, conteudo_bytes, mensagem_commit, tentativas=3):
     token, repo, branch = _github_config()
@@ -756,6 +767,7 @@ def _ler_json_github_cacheado(caminho_arquivo, repo, branch):
 def _limpar_caches_github():
     _ler_json_github_cacheado.clear()
     _baixar_imagem_github_se_faltar.clear()
+    carregar_coordenadas_clientes_xlsx.clear()
 
 def carregar_json_persistente(caminho_arquivo, padrao, forcar_github=False):
     if forcar_github:
@@ -767,9 +779,10 @@ def carregar_json_persistente(caminho_arquivo, padrao, forcar_github=False):
         if status == "ok" and dados_gh is not None:
             return dados_gh
 
-    if os.path.exists(caminho_arquivo):
+    caminho_disco = _caminho_local(caminho_arquivo)
+    if os.path.exists(caminho_disco):
         try:
-            with open(caminho_arquivo, "r", encoding="utf-8") as f:
+            with open(caminho_disco, "r", encoding="utf-8") as f:
                 return json.load(f)
         except Exception:
             return padrao
@@ -818,7 +831,8 @@ def salvar_coordenada_cliente_json(codigo_cliente, latitude, longitude, nome_cli
 # --- FUNÇÕES DE CARREGAMENTO E PERSISTÊNCIA ---
 @st.cache_data
 def carregar_planilha():
-    df = pd.read_csv("clientes base atualizado 14112026.csv", sep=None, engine='python', encoding='utf-8-sig')
+    caminho_csv = _caminho_local("clientes base atualizado 14112026.csv")
+    df = pd.read_csv(caminho_csv, sep=None, engine='python', encoding='utf-8-sig')
     df.columns = df.columns.str.strip() 
     return df
 
@@ -838,22 +852,23 @@ def _baixar_imagem_github_se_faltar(nome_base, repo, branch):
     for pasta in ["", f"{PASTA_IMAGENS}/"]:
         for ext in [".png", ".jpg", ".jpeg", ".PNG", ".JPG", ".JPEG"]:
             caminho_repo = f"{pasta}{nome_base}{ext}"
-            if os.path.exists(caminho_repo):
-                return caminho_repo
+            caminho_local_img = _caminho_local(caminho_repo)
+            if os.path.exists(caminho_local_img):
+                return caminho_local_img
             conteudo, status = _ler_bytes_github_direto(caminho_repo)
             if status == "ok" and conteudo:
                 _escrever_bytes_atomico(caminho_repo, conteudo)
-                return caminho_repo
+                return caminho_local_img
     return None
 
 def _resolver_imagem_por_codigo_royal(codigo_royal, nome_display=None):
     codigo_limpo = str(codigo_royal or "").strip().upper()
     extensoes_validas = [".png", ".jpg", ".jpeg"]
-    pastas_busca = [".", PASTA_IMAGENS]
+    pastas_busca = [PASTA_APP, _caminho_local(PASTA_IMAGENS)]
     _, repo, branch = _github_config()
 
     if codigo_limpo:
-        for base in [codigo_limpo, os.path.join(PASTA_IMAGENS, codigo_limpo)]:
+        for base in [_caminho_local(codigo_limpo), _caminho_local(os.path.join(PASTA_IMAGENS, codigo_limpo))]:
             for ext in [".png", ".jpg", ".jpeg", ".PNG", ".JPG", ".JPEG"]:
                 caminho = f"{base}{ext}"
                 if os.path.exists(caminho) and os.path.isfile(caminho):
@@ -968,10 +983,12 @@ def salvar_imagem_upload(uploaded_file, codigo_royal, nome_display=None):
             return None
         base_nome = nome_limpo
 
-    os.makedirs(PASTA_IMAGENS, exist_ok=True)
-    caminho = os.path.join(PASTA_IMAGENS, f"{base_nome}{ext}")
+    pasta_img_local = _caminho_local(PASTA_IMAGENS)
+    os.makedirs(pasta_img_local, exist_ok=True)
+    caminho_rel = os.path.join(PASTA_IMAGENS, f"{base_nome}{ext}")
+    caminho = _caminho_local(caminho_rel)
     conteudo_bytes = uploaded_file.getbuffer().tobytes()
-    _escrever_bytes_atomico(caminho, conteudo_bytes)
+    _escrever_bytes_atomico(caminho_rel, conteudo_bytes)
     _baixar_imagem_github_se_faltar.clear()
 
     if github_ativo():
@@ -1000,8 +1017,9 @@ def carregar_e_sincronizar_displays(forcar_github=False):
             nomes_existentes.add(nome_upper)
             alterado = True
 
-    if os.path.exists(ARQUIVO_TXT_LEGADO):
-        with open(ARQUIVO_TXT_LEGADO, "r", encoding="utf-8") as f:
+    txt_legado_path = _caminho_local(ARQUIVO_TXT_LEGADO)
+    if os.path.exists(txt_legado_path):
+        with open(txt_legado_path, "r", encoding="utf-8") as f:
             for linha in f:
                 nome_txt = linha.strip().upper()
                 if nome_txt and nome_txt not in nomes_existentes:
@@ -1765,9 +1783,10 @@ class ReciboPDF(FPDF):
         y_start = self.get_y()
         
         caminho_logo = None
-        if os.path.exists("logo.png"): caminho_logo = "logo.png"
-        elif os.path.exists("logo.jpg"): caminho_logo = "logo.jpg"
-        elif os.path.exists("logo.jpeg"): caminho_logo = "logo.jpeg"
+        for ext_l in ["logo.png", "logo.jpg", "logo.jpeg"]:
+            if os.path.exists(_caminho_local(ext_l)):
+                caminho_logo = _caminho_local(ext_l)
+                break
         
         if caminho_logo:
             self.image(caminho_logo, x=10, y=y_start, w=35)
@@ -1935,7 +1954,7 @@ if "msg_estoque_atualizado" in st.session_state:
 # ÁREA 1: EMISSÃO DE RECIBO
 # ==============================================================================
 if menu_ativo == "1. Emissão de Recibo":
-    if not os.path.exists("logo.png") and not os.path.exists("logo.jpg"):
+    if not os.path.exists(_caminho_local("logo.png")) and not os.path.exists(_caminho_local("logo.jpg")):
         alerta_aviso("⚠️ O logotipo não foi encontrado no sistema. Suba um arquivo com o nome 'logo.png' ou 'logo.jpg' no GitHub para que ele apareça no PDF.")
 
     try:
@@ -2090,7 +2109,7 @@ if menu_ativo == "1. Emissão de Recibo":
                     pdf.add_page()
                     pdf.criar_via('VIA MINASSAL', cliente, id_recibo, data_hora, filial_selecionada, itens_solicitados)
                     
-                    nome_arquivo = f"Recibo_{codigo_int}.pdf"
+                    nome_arquivo = _caminho_local(f"Recibo_{codigo_int}.pdf")
                     pdf.output(nome_arquivo)
 
                     nomes_resumo = ", ".join([f"{it['quantidade']}x {it['nome'].lower()}" for it in itens_solicitados])
@@ -3101,9 +3120,9 @@ elif menu_ativo == "5. Mapa (Estoque e Envios)":
             except Exception:
                 continue
 
-    mapa_coords_xlsx = carregar_coordenadas_clientes_xlsx(ARQUIVO_XLSX_COORDENADAS)
-    if not mapa_coords_xlsx:
-        st.caption(f"ℹ️ Planilha `{ARQUIVO_XLSX_COORDENADAS}` não encontrada na raiz — usando `coordenadas_clientes.json`, cidades e apoio online.")
+    mapa_coords_xlsx, status_xlsx = carregar_coordenadas_clientes_xlsx(ARQUIVO_XLSX_COORDENADAS)
+    if status_xlsx != "ok":
+        st.caption(f"ℹ️ `{ARQUIVO_XLSX_COORDENADAS}` ({status_xlsx}) — usando `coordenadas_clientes.json`, cidades e apoio online.")
 
     pontos_mapa = []
     clientes_sem_coord_detectados = {}
