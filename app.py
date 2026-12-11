@@ -6,7 +6,9 @@ from zoneinfo import ZoneInfo
 import json
 import os
 import re
+import base64
 import unicodedata
+import requests
 import smtplib
 from email.mime.multipart import MIMEMultipart
 from email.mime.base import MIMEBase
@@ -146,7 +148,128 @@ CODIGOS_ROYAL_PADRAO = {
     "DISPLAY DE CHÃO FLEX 536 4B": "ROYMMK2982"
 }
 
-# --- FUNÇÕES DE CARREGAMENTO E PERSISTÊNCIA (JSON + MIGRAÇÃO) ---
+
+# --- PERSISTÊNCIA SEGURA VIA API DO GITHUB + DISCO LOCAL ---
+def _github_config():
+    try:
+        token = str(st.secrets.get("GITHUB_TOKEN", "") or "").strip()
+        repo = str(st.secrets.get("GITHUB_REPO", "") or "").strip()
+        branch = str(st.secrets.get("GITHUB_BRANCH", "main") or "main").strip()
+    except Exception:
+        token, repo, branch = "", "", "main"
+    return token, repo, branch
+
+def github_ativo():
+    token, repo, _ = _github_config()
+    return bool(token and repo)
+
+def _github_headers(token):
+    return {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+def _escrever_bytes_atomico(caminho_arquivo, conteudo_bytes):
+    pasta = os.path.dirname(caminho_arquivo)
+    if pasta:
+        os.makedirs(pasta, exist_ok=True)
+    tmp_path = f"{caminho_arquivo}.tmp"
+    with open(tmp_path, "wb") as f:
+        f.write(conteudo_bytes)
+    os.replace(tmp_path, caminho_arquivo)
+
+def _enviar_bytes_github(caminho_repo, conteudo_bytes, mensagem_commit):
+    token, repo, branch = _github_config()
+    if not token or not repo:
+        return False, "GITHUB_TOKEN ou GITHUB_REPO não configurados nos Secrets."
+
+    caminho_api = caminho_repo.replace("\\", "/").lstrip("./")
+    url = f"https://api.github.com/repos/{repo}/contents/{caminho_api}"
+    headers = _github_headers(token)
+
+    try:
+        sha_atual = None
+        get_resp = requests.get(url, headers=headers, params={"ref": branch}, timeout=12)
+        if get_resp.status_code == 200:
+            sha_atual = get_resp.json().get("sha")
+        elif get_resp.status_code not in (200, 404):
+            return False, f"Erro ao consultar {caminho_api} no GitHub (HTTP {get_resp.status_code})."
+
+        payload = {
+            "message": mensagem_commit,
+            "content": base64.b64encode(conteudo_bytes).decode("utf-8"),
+            "branch": branch,
+        }
+        if sha_atual:
+            payload["sha"] = sha_atual
+
+        put_resp = requests.put(url, headers=headers, json=payload, timeout=15)
+        if put_resp.status_code in (200, 201):
+            return True, "OK"
+        return False, f"Erro HTTP {put_resp.status_code} ao gravar {caminho_api}: {put_resp.text[:180]}"
+    except Exception as e:
+        return False, f"Falha de rede ao gravar {caminho_api} no GitHub: {e}"
+
+def _ler_bytes_github(caminho_repo):
+    token, repo, branch = _github_config()
+    if not token or not repo:
+        return None, "não_configurado"
+
+    caminho_api = caminho_repo.replace("\\", "/").lstrip("./")
+    url = f"https://api.github.com/repos/{repo}/contents/{caminho_api}"
+    headers = _github_headers(token)
+
+    try:
+        resp = requests.get(url, headers=headers, params={"ref": branch}, timeout=12)
+        if resp.status_code == 200:
+            data = resp.json()
+            if "content" in data and data["content"]:
+                return base64.b64decode(data["content"]), "ok"
+            if data.get("download_url"):
+                raw_resp = requests.get(data["download_url"], headers=headers, timeout=12)
+                if raw_resp.status_code == 200:
+                    return raw_resp.content, "ok"
+        elif resp.status_code == 404:
+            return None, "404"
+        return None, f"http_{resp.status_code}"
+    except Exception as e:
+        return None, f"erro_{e}"
+
+def carregar_json_persistente(caminho_arquivo, padrao):
+    conteudo_bytes, status = _ler_bytes_github(caminho_arquivo)
+    if status == "ok" and conteudo_bytes is not None:
+        try:
+            dados = json.loads(conteudo_bytes.decode("utf-8"))
+            _escrever_bytes_atomico(caminho_arquivo, conteudo_bytes)
+            return dados
+        except Exception:
+            pass
+
+    if os.path.exists(caminho_arquivo):
+        try:
+            with open(caminho_arquivo, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return padrao
+
+    return padrao
+
+def salvar_json_persistente(caminho_arquivo, dados, mensagem_commit):
+    texto_json = json.dumps(dados, ensure_ascii=False, indent=2)
+    conteudo_bytes = texto_json.encode("utf-8")
+    _escrever_bytes_atomico(caminho_arquivo, conteudo_bytes)
+
+    if github_ativo():
+        ok, detalhe = _enviar_bytes_github(caminho_arquivo, conteudo_bytes, mensagem_commit)
+        if not ok:
+            alerta_erro(f"❌ ATENÇÃO: Salvo localmente, mas falhou ao gravar no GitHub ({detalhe}).")
+            return False
+        return True
+    return True
+
+
+# --- FUNÇÕES DE CARREGAMENTO E PERSISTÊNCIA ---
 @st.cache_data
 def carregar_planilha():
     df = pd.read_csv("clientes base atualizado 14112026.csv", sep=None, engine='python', encoding='utf-8-sig')
@@ -161,6 +284,20 @@ def _normalizar_nome_comparacao(texto):
     sem_acentos = unicodedata.normalize("NFKD", str(texto or ""))
     sem_acentos = "".join(ch for ch in sem_acentos if not unicodedata.combining(ch))
     return re.sub(r"[^A-Za-z0-9]+", "", sem_acentos).upper()
+
+def _baixar_imagem_github_se_faltar(nome_base):
+    if not github_ativo() or not nome_base:
+        return None
+    for pasta in ["", f"{PASTA_IMAGENS}/"]:
+        for ext in [".png", ".jpg", ".jpeg", ".PNG", ".JPG", ".JPEG"]:
+            caminho_repo = f"{pasta}{nome_base}{ext}"
+            if os.path.exists(caminho_repo):
+                return caminho_repo
+            conteudo, status = _ler_bytes_github(caminho_repo)
+            if status == "ok" and conteudo:
+                _escrever_bytes_atomico(caminho_repo, conteudo)
+                return caminho_repo
+    return None
 
 def _resolver_imagem_por_codigo_royal(codigo_royal, nome_display=None):
     codigo_limpo = str(codigo_royal or "").strip().upper()
@@ -185,6 +322,10 @@ def _resolver_imagem_por_codigo_royal(codigo_royal, nome_display=None):
                         if ext.lower() in extensoes_validas and nome_sem_ext.upper() == codigo_limpo:
                             return caminho
 
+        img_gh = _baixar_imagem_github_se_faltar(codigo_limpo)
+        if img_gh:
+            return img_gh
+
     nome_norm = _normalizar_nome_comparacao(nome_display)
     if nome_norm:
         for pasta in pastas_busca:
@@ -195,6 +336,10 @@ def _resolver_imagem_por_codigo_royal(codigo_royal, nome_display=None):
                         nome_sem_ext, ext = os.path.splitext(arq)
                         if ext.lower() in extensoes_validas and _normalizar_nome_comparacao(nome_sem_ext) == nome_norm:
                             return caminho
+
+        img_gh_nome = _baixar_imagem_github_se_faltar(nome_norm)
+        if img_gh_nome:
+            return img_gh_nome
 
     return None
 
@@ -241,9 +386,8 @@ def _normalizar_dados_json(dados):
             })
     return normalizados
 
-def salvar_displays_json(dados):
-    with open(ARQUIVO_JSON_DISPLAYS, "w", encoding="utf-8") as f:
-        json.dump(dados, f, ensure_ascii=False, indent=2)
+def salvar_displays_json(dados, mensagem_commit="Atualiza displays.json via Emissão Rápida"):
+    return salvar_json_persistente(ARQUIVO_JSON_DISPLAYS, dados, mensagem_commit)
 
 def salvar_imagem_upload(uploaded_file, codigo_royal, nome_display=None):
     if not uploaded_file:
@@ -261,24 +405,29 @@ def salvar_imagem_upload(uploaded_file, codigo_royal, nome_display=None):
             return None
         base_nome = nome_limpo
 
-    caminho = f"{base_nome}{ext}"
-    with open(caminho, "wb") as f:
-        f.write(uploaded_file.getbuffer())
+    os.makedirs(PASTA_IMAGENS, exist_ok=True)
+    caminho = os.path.join(PASTA_IMAGENS, f"{base_nome}{ext}")
+    conteudo_bytes = uploaded_file.getbuffer().tobytes()
+    _escrever_bytes_atomico(caminho, conteudo_bytes)
+
+    if github_ativo():
+        ok, detalhe = _enviar_bytes_github(
+            f"{PASTA_IMAGENS}/{base_nome}{ext}",
+            conteudo_bytes,
+            f"Upload imagem {base_nome}{ext}"
+        )
+        if not ok:
+            alerta_aviso(f"⚠️ Imagem salva localmente, mas falhou upload para o GitHub: {detalhe}")
+
     return caminho
 
 def carregar_e_sincronizar_displays():
-    if os.path.exists(ARQUIVO_JSON_DISPLAYS):
-        try:
-            with open(ARQUIVO_JSON_DISPLAYS, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-            dados = _normalizar_dados_json(raw)
-        except Exception:
-            dados = []
-    else:
-        dados = []
+    raw = carregar_json_persistente(ARQUIVO_JSON_DISPLAYS, None)
+    arquivo_ja_existia = raw is not None
+    dados = _normalizar_dados_json(raw if raw is not None else [])
 
     nomes_existentes = {item["nome"] for item in dados}
-    alterado = not os.path.exists(ARQUIVO_JSON_DISPLAYS)
+    alterado = not arquivo_ja_existia
 
     for nome_fixo in DISPLAYS_NO_CODIGO:
         nome_upper = nome_fixo.strip().upper()
@@ -297,7 +446,7 @@ def carregar_e_sincronizar_displays():
                     alterado = True
 
     if alterado:
-        salvar_displays_json(dados)
+        salvar_displays_json(dados, "Inicializa/sincroniza displays.json")
 
     return dados
 
@@ -313,8 +462,8 @@ def upsert_display_json(codigo_royal, nome_display, filial, saldo, caminho_image
                 item["codigo_royal"] = royal_upper
             item["imagem"] = _resolver_imagem_por_codigo_royal(item["codigo_royal"], nome_display=nome_upper)
             item["saldos_por_filial"][filial] = saldo_int
-            salvar_displays_json(dados)
-            return "atualizado"
+            ok = salvar_displays_json(dados, f"Atualiza display {nome_upper} ({filial})")
+            return "atualizado", ok
 
     dados.append(_estrutura_padrao_item(
         nome_upper,
@@ -323,8 +472,8 @@ def upsert_display_json(codigo_royal, nome_display, filial, saldo, caminho_image
         filial_inicial=filial,
         imagem=caminho_imagem
     ))
-    salvar_displays_json(dados)
-    return "criado"
+    ok = salvar_displays_json(dados, f"Cadastra novo display {nome_upper}")
+    return "criado", ok
 
 def atualizar_estoque_existente(nome_display, filial, novo_saldo=None, acrescimo=None, novo_codigo_royal=None, caminho_imagem=None):
     dados = carregar_e_sincronizar_displays()
@@ -338,8 +487,7 @@ def atualizar_estoque_existente(nome_display, filial, novo_saldo=None, acrescimo
                 item["saldos_por_filial"][filial] = max(0, saldo_atual + int(acrescimo))
             elif novo_saldo is not None:
                 item["saldos_por_filial"][filial] = max(0, int(novo_saldo))
-            salvar_displays_json(dados)
-            return True
+            return salvar_displays_json(dados, f"Ajuste de estoque: {nome_display} ({filial})")
     return False
 
 def atualizar_saldos_multiplas_filiais(nome_display, valores_por_filial, modo="somar"):
@@ -360,7 +508,9 @@ def atualizar_saldos_multiplas_filiais(nome_display, valores_por_filial, modo="s
                     novo = max(0, int(val))
                 saldos[filial] = novo
                 alteracoes.append(f"{filial}: {atual} -> {novo}")
-            salvar_displays_json(dados)
+            if alteracoes:
+                ok = salvar_displays_json(dados, f"Atualiza saldos em lote: {nome_display}")
+                return ok, alteracoes
             return True, alteracoes
     return False, alteracoes
 
@@ -372,15 +522,43 @@ def _parse_valor_opcional_enter(texto_val):
         return int(txt)
     return None
 
-def baixar_saldo_display(nome_display, filial, qtd=1):
+def processar_envio_real_em_lote(itens_solicitados, filial_selecionada, data_hora, id_recibo, codigo_cliente, nome_cliente, observacao):
     dados = carregar_e_sincronizar_displays()
-    for item in dados:
-        if item["nome"] == nome_display:
-            saldo_atual = int(item["saldos_por_filial"].get(filial, 0))
-            item["saldos_por_filial"][filial] = max(0, saldo_atual - int(qtd))
-            salvar_displays_json(dados)
-            return item["saldos_por_filial"][filial]
-    return 0
+    saidas = carregar_saidas_json()
+    resumo_saldos = []
+
+    for it in itens_solicitados:
+        nome_disp = it["nome"]
+        qtd = int(it["quantidade"])
+        novo_saldo = 0
+
+        for item in dados:
+            if item["nome"] == nome_disp:
+                saldo_atual = int(item["saldos_por_filial"].get(filial_selecionada, 0))
+                novo_saldo = max(0, saldo_atual - qtd)
+                item["saldos_por_filial"][filial_selecionada] = novo_saldo
+                break
+
+        resumo_saldos.append(f"{nome_disp}: saldo {novo_saldo}")
+        saidas.append({
+            "data_hora": data_hora,
+            "id_recibo": id_recibo,
+            "codigo_royal": it["codigo_royal"],
+            "display": nome_disp,
+            "quantidade": qtd,
+            "filial": filial_selecionada,
+            "codigo_cliente": int(codigo_cliente),
+            "nome_cliente": nome_cliente,
+            "observacao": observacao.strip()
+        })
+
+    ok_disp = salvar_displays_json(dados, f"Baixa estoque recibo {id_recibo} ({filial_selecionada})")
+    ok_saidas = salvar_json_persistente(
+        ARQUIVO_JSON_SAIDAS,
+        saidas,
+        f"Registra saída recibo {id_recibo} - {nome_cliente}"
+    )
+    return ok_disp and ok_saidas, resumo_saldos
 
 def obter_item_display(dados_displays, nome_display):
     for item in dados_displays:
@@ -395,22 +573,11 @@ def obter_saldo_display(dados_displays, nome_display, filial):
     return 0
 
 def carregar_saidas_json():
-    if not os.path.exists(ARQUIVO_JSON_SAIDAS):
-        with open(ARQUIVO_JSON_SAIDAS, "w", encoding="utf-8") as f:
-            json.dump([], f, ensure_ascii=False, indent=2)
+    dados = carregar_json_persistente(ARQUIVO_JSON_SAIDAS, None)
+    if dados is None:
+        salvar_json_persistente(ARQUIVO_JSON_SAIDAS, [], "Inicializa saidas_displays.json")
         return []
-    try:
-        with open(ARQUIVO_JSON_SAIDAS, "r", encoding="utf-8") as f:
-            dados = json.load(f)
-        return dados if isinstance(dados, list) else []
-    except Exception:
-        return []
-
-def registrar_saida_json(registro):
-    saidas = carregar_saidas_json()
-    saidas.append(registro)
-    with open(ARQUIVO_JSON_SAIDAS, "w", encoding="utf-8") as f:
-        json.dump(saidas, f, ensure_ascii=False, indent=2)
+    return dados if isinstance(dados, list) else []
 
 # --- PRESETS DE TEXTO DO E-MAIL ---
 def presets_padrao():
@@ -438,25 +605,20 @@ def presets_padrao():
     ]
 
 def carregar_presets_json():
-    if not os.path.exists(ARQUIVO_JSON_PRESETS):
+    dados = carregar_json_persistente(ARQUIVO_JSON_PRESETS, None)
+    if dados is None:
         padrao = presets_padrao()
-        salvar_presets_json(padrao)
+        salvar_presets_json(padrao, "Inicializa presets_email.json")
         return padrao
-    try:
-        with open(ARQUIVO_JSON_PRESETS, "r", encoding="utf-8") as f:
-            dados = json.load(f)
-        if isinstance(dados, list) and dados:
-            return [
-                {"titulo": str(p.get("titulo", "")).strip(), "texto": str(p.get("texto", ""))}
-                for p in dados if str(p.get("titulo", "")).strip()
-            ] or presets_padrao()
-        return presets_padrao()
-    except Exception:
-        return presets_padrao()
+    if isinstance(dados, list) and dados:
+        return [
+            {"titulo": str(p.get("titulo", "")).strip(), "texto": str(p.get("texto", ""))}
+            for p in dados if str(p.get("titulo", "")).strip()
+        ] or presets_padrao()
+    return presets_padrao()
 
-def salvar_presets_json(presets):
-    with open(ARQUIVO_JSON_PRESETS, "w", encoding="utf-8") as f:
-        json.dump(presets, f, ensure_ascii=False, indent=2)
+def salvar_presets_json(presets, mensagem_commit="Atualiza presets_email.json"):
+    return salvar_json_persistente(ARQUIVO_JSON_PRESETS, presets, mensagem_commit)
 
 def upsert_preset_json(titulo, texto):
     presets = carregar_presets_json()
@@ -465,11 +627,11 @@ def upsert_preset_json(titulo, texto):
         if p["titulo"].lower() == titulo_limpo.lower():
             p["titulo"] = titulo_limpo
             p["texto"] = texto
-            salvar_presets_json(presets)
-            return "atualizado"
+            ok = salvar_presets_json(presets, f"Atualiza preset: {titulo_limpo}")
+            return "atualizado", ok
     presets.append({"titulo": titulo_limpo, "texto": texto})
-    salvar_presets_json(presets)
-    return "criado"
+    ok = salvar_presets_json(presets, f"Cria preset: {titulo_limpo}")
+    return "criado", ok
 
 def montar_corpo_email(preset_texto, saudacao, nome_cliente, codigo_cliente, endereco_completo, filial, itens_solicitados, observacao="", is_test=False):
     linhas_itens = []
@@ -604,6 +766,7 @@ def enviar_email_gmail(destinatarios, cc_list, assunto, nome_cliente, codigo_cli
         alerta_erro(f"❌ Erro ao enviar: {e}")
         return False
 
+
 # --- 2. GERADOR DO PDF ---
 class ReciboPDF(FPDF):
     def criar_via(self, via, cliente, id_recibo, data_hora, filial, itens_solicitados):
@@ -712,6 +875,12 @@ class ReciboPDF(FPDF):
 # --- 3. INTERFACE ---
 st.title("📦 Emissão Rápida - Displays")
 
+if not github_ativo():
+    alerta_aviso(
+        "⚠️ Backup automático no GitHub DESATIVADO (GITHUB_TOKEN / GITHUB_REPO não configurados nos Secrets). "
+        "Os dados estão sendo salvos apenas localmente e podem sumir se o app reiniciar."
+    )
+
 tela_atual = st.radio(
     "Tela:",
     ["🚀 Emissão Rápida", "📊 Estoque e Saídas por Filial"],
@@ -783,37 +952,23 @@ except FileNotFoundError:
     alerta_erro("❌ O arquivo de clientes não foi encontrado.")
     st.stop()
 
-# --- TESTE RÁPIDO DE LEITURA DOS ARQUIVOS JSON ---
-with st.expander("🧪 Teste rápido de leitura dos arquivos JSON"):
+# --- DIAGNÓSTICO E TESTE RÁPIDO DE PERSISTÊNCIA ---
+with st.expander("🧪 Status da Persistência (GitHub) e Leitura dos JSONs"):
+    token_gh, repo_gh, branch_gh = _github_config()
+    st.write("**Sincronização GitHub ativa?**", "✅ Sim" if github_ativo() else "❌ Não")
+    if github_ativo():
+        st.write("**Repositório:**", repo_gh, "| **Branch de dados:**", branch_gh)
+
     aba_t_saidas, aba_t_disp, aba_t_preset = st.tabs(["📤 Saídas (JSON)", "📦 Displays (JSON)", "✉️ Presets (JSON)"])
 
     with aba_t_saidas:
-        st.write("Caminho atual:", os.getcwd())
-        st.write("saidas_displays.json existe?", os.path.exists(ARQUIVO_JSON_SAIDAS))
-        if os.path.exists(ARQUIVO_JSON_SAIDAS):
-            st.write(
-                "Última alteração saidas_displays.json:",
-                datetime.fromtimestamp(os.path.getmtime(ARQUIVO_JSON_SAIDAS), TZ_BR).strftime("%d/%m/%Y %H:%M:%S")
-            )
         st.write("Total de registros em saidas_displays.json:", len(saidas_atuais))
         st.json(saidas_atuais)
 
     with aba_t_disp:
-        st.write("displays.json existe?", os.path.exists(ARQUIVO_JSON_DISPLAYS))
-        if os.path.exists(ARQUIVO_JSON_DISPLAYS):
-            st.write(
-                "Última alteração displays.json:",
-                datetime.fromtimestamp(os.path.getmtime(ARQUIVO_JSON_DISPLAYS), TZ_BR).strftime("%d/%m/%Y %H:%M:%S")
-            )
         st.json(dados_displays)
 
     with aba_t_preset:
-        st.write("presets_email.json existe?", os.path.exists(ARQUIVO_JSON_PRESETS))
-        if os.path.exists(ARQUIVO_JSON_PRESETS):
-            st.write(
-                "Última alteração presets_email.json:",
-                datetime.fromtimestamp(os.path.getmtime(ARQUIVO_JSON_PRESETS), TZ_BR).strftime("%d/%m/%Y %H:%M:%S")
-            )
         st.json(presets_email)
 
 if "msg_estoque_atualizado" in st.session_state:
@@ -841,18 +996,19 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
         with c4:
             saldo_cadastro = st.number_input("Saldo:", min_value=0, step=1, value=0, key="saldo_display_json")
 
-        st.caption("A imagem será vinculada se o nome do arquivo bater com o Código Royal (ex.: `ROYMMK1234.png`) ou com o nome do display.")
+        st.caption("A imagem será salva no GitHub e vinculada pelo Código Royal (ex.: `ROYMMK1234.png`) ou pelo nome do display.")
         foto_cad = st.file_uploader("Upload de foto:", type=["png", "jpg", "jpeg"], key="foto_cad_json")
 
         if st.button("💾 Salvar no displays.json", use_container_width=True):
             if novo_display_input.strip():
                 royal_limpo = royal_cad.strip().upper()
                 caminho_foto = salvar_imagem_upload(foto_cad, royal_limpo, nome_display=novo_display_input)
-                status = upsert_display_json(royal_limpo, novo_display_input, filial_cadastro, saldo_cadastro, caminho_imagem=caminho_foto)
+                status, ok_gh = upsert_display_json(royal_limpo, novo_display_input, filial_cadastro, saldo_cadastro, caminho_imagem=caminho_foto)
+                sufixo_gh = " e sincronizado no GitHub!" if ok_gh and github_ativo() else "!"
                 if status == "criado":
-                    st.session_state["msg_estoque_atualizado"] = f"✅ Display cadastrado em {filial_cadastro} com saldo {int(saldo_cadastro)}!"
+                    st.session_state["msg_estoque_atualizado"] = f"✅ Display cadastrado em {filial_cadastro} com saldo {int(saldo_cadastro)}{sufixo_gh}"
                 else:
-                    st.session_state["msg_estoque_atualizado"] = f"✅ Display atualizado em {filial_cadastro} com saldo {int(saldo_cadastro)}!"
+                    st.session_state["msg_estoque_atualizado"] = f"✅ Display atualizado em {filial_cadastro} com saldo {int(saldo_cadastro)}{sufixo_gh}"
                 st.session_state["manter_expander_estoque"] = True
                 st.rerun()
             else:
@@ -945,17 +1101,18 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
                     st.warning("Marque a caixa de confirmação antes de salvar.")
                 else:
                     nova_img = salvar_imagem_upload(foto_edit, royal_para_busca, nome_display=disp_existente) if foto_edit else None
-                    atualizar_estoque_existente(
+                    ok_upd = atualizar_estoque_existente(
                         nome_display=disp_existente,
                         filial=filial_est,
                         novo_saldo=int(novo_saldo_previsto),
                         novo_codigo_royal=royal_edit,
                         caminho_imagem=nova_img
                     )
-                    st.session_state["msg_estoque_atualizado"] = (
-                        f"✅ Atualizado! '{disp_existente}' em {filial_est}: "
-                        f"{saldo_atual_est} → {int(novo_saldo_previsto)}."
-                    )
+                    if ok_upd:
+                        st.session_state["msg_estoque_atualizado"] = (
+                            f"✅ Atualizado! '{disp_existente}' em {filial_est}: "
+                            f"{saldo_atual_est} → {int(novo_saldo_previsto)}."
+                        )
                     st.session_state["manter_expander_estoque"] = True
                     st.rerun()
 
@@ -985,8 +1142,9 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
 
         if st.button("💾 Salvar Preset de E-mail", use_container_width=True):
             if titulo_preset_input.strip() and texto_preset_input.strip():
-                status_p = upsert_preset_json(titulo_preset_input, texto_preset_input)
-                st.session_state["msg_estoque_atualizado"] = f"✅ Preset '{titulo_preset_input.strip()}' {status_p} em {ARQUIVO_JSON_PRESETS}!"
+                status_p, ok_p = upsert_preset_json(titulo_preset_input, texto_preset_input)
+                if ok_p:
+                    st.session_state["msg_estoque_atualizado"] = f"✅ Preset '{titulo_preset_input.strip()}' {status_p} e salvo!"
                 st.session_state["manter_expander_estoque"] = True
                 st.rerun()
             else:
@@ -995,10 +1153,10 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
 if "manter_expander_estoque" in st.session_state:
     del st.session_state["manter_expander_estoque"]
 
-# --- CONSULTA DO QUE JÁ SAIU (A PARTIR DE HOJE) ---
-with st.expander("📊 Consultar Saídas de Displays (A partir de hoje)"):
+# --- CONSULTA DO QUE JÁ SAIU ---
+with st.expander("📊 Consultar Saídas de Displays"):
     if not saidas_atuais:
-        st.info("Nenhuma saída real registrada a partir de hoje ainda.")
+        st.info("Nenhuma saída real registrada ainda.")
     else:
         df_saidas = pd.DataFrame(saidas_atuais)
 
@@ -1164,7 +1322,7 @@ if cliente is not None and codigo_int is not None:
         elif "EMAIL_REMETENTE" not in st.secrets or "SENHA_REMETENTE" not in st.secrets:
             alerta_erro("❌ Credenciais (Secrets) não cadastradas no Streamlit.")
         else:
-            with st.spinner("Gerando recibo e disparando e-mail..."):
+            with st.spinner("Gerando recibo, disparando e-mail e salvando no GitHub..."):
                 
                 pdf = ReciboPDF()
                 
@@ -1206,22 +1364,22 @@ if cliente is not None and codigo_int is not None:
                     elif modo_envio == "📢 Teste para a Filial (Para a filial - com aviso de IGNORAR)":
                         alerta_sucesso(f"✅ TESTE PARA A FILIAL: E-mail enviado para ({filial_selecionada}) com o AVISO DE TESTE no assunto e corpo (saldo não alterado).")
                     else:
-                        resumo_saldos = []
-                        for it in itens_solicitados:
-                            novo_saldo = baixar_saldo_display(it["nome"], filial_selecionada, qtd=it["quantidade"])
-                            registrar_saida_json({
-                                "data_hora": data_hora,
-                                "id_recibo": id_recibo,
-                                "codigo_royal": it["codigo_royal"],
-                                "display": it["nome"],
-                                "quantidade": it["quantidade"],
-                                "filial": filial_selecionada,
-                                "codigo_cliente": int(codigo_int),
-                                "nome_cliente": nome_formatado_cliente,
-                                "observacao": observacao.strip()
-                            })
-                            resumo_saldos.append(f"{it['nome']}: saldo {novo_saldo}")
-                        alerta_sucesso(
-                            f"✅ ENVIO REAL CONCLUÍDO! Saídas registradas para ({filial_selecionada}) — "
-                            f"{' | '.join(resumo_saldos)}."
+                        ok_persistencia, resumo_saldos = processar_envio_real_em_lote(
+                            itens_solicitados=itens_solicitados,
+                            filial_selecionada=filial_selecionada,
+                            data_hora=data_hora,
+                            id_recibo=id_recibo,
+                            codigo_cliente=codigo_int,
+                            nome_cliente=nome_formatado_cliente,
+                            observacao=observacao
                         )
+                        if ok_persistencia:
+                            alerta_sucesso(
+                                f"✅ ENVIO REAL CONCLUÍDO E SALVO NO GITHUB! Saídas registradas para ({filial_selecionada}) — "
+                                f"{' | '.join(resumo_saldos)}."
+                            )
+                        else:
+                            alerta_aviso(
+                                f"⚠️ E-mail enviado, mas houve alerta ao salvar no GitHub. Verifique os Secrets e o status acima — "
+                                f"{' | '.join(resumo_saldos)}."
+                            )
