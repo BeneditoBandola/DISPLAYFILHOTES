@@ -114,5 +114,41 @@
     "codigo_cliente": 2194,
     "nome_cliente": "NUTRIPLAN PRODUTOS AGROPECUARIOS LTDA",
     "observacao": ""
+  },
+  {
+    "data_hora": "11/12/2026 13:57",
+    "id_recibo": "261211135715",
+    "codigo_royal": "",
+    "display": "FAIXA DE GONDOLA INSTITUCIONAL",
+    "grupo": "GERAL",
+    "quantidade": 10,
+    "filial": "São João da Boa Vista",
+    "codigo_cliente": 4178,
+    "nome_cliente": "LUIZ BENEDICTO CASTELARI",
+    "observacao": ""
+  },
+  {
+    "data_hora": "11/12/2026 13:57",
+    "id_recibo": "261211135715",
+    "codigo_royal": "",
+    "display": "WOOBLER A MARCA MAIS RECOMENDADA PELOS MEDICOS VETERINARIOS DO BRASIL",
+    "grupo": "GERAL",
+    "quantidade": 2,
+    "filial": "São João da Boa Vista",
+    "codigo_cliente": 4178,
+    "nome_cliente": "LUIZ BENEDICTO CASTELARI",
+    "observacao": ""
+  },
+  {
+    "data_hora": "11/12/2026 13:57",
+    "id_recibo": "261211135715",
+    "codigo_royal": "",
+    "display": "PLACA AQUI TEM ROYAL CANIN",
+    "grupo": "Royal",
+    "quantidade": 1,
+    "filial": "São João da Boa Vista",
+    "codigo_cliente": 4178,
+    "nome_cliente": "LUIZ BENEDICTO CASTELARI",
+    "observacao": ""
   }
 ]
