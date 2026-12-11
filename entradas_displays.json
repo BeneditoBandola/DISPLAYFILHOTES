@@ -473,5 +473,17 @@
     "diferenca": 0,
     "saldo_novo": 24,
     "observacao": "Grupo: Royal"
+  },
+  {
+    "data_hora": "11/12/2026 14:21",
+    "tipo_operacao": "Entrada de Estoque (+)",
+    "codigo_royal": "",
+    "display": "DISPLAY SLIM WET",
+    "grupo": "Royal",
+    "filial": "São João da Boa Vista",
+    "saldo_anterior": 4,
+    "diferenca": 0,
+    "saldo_novo": 4,
+    "observacao": "Grupo: Royal"
   }
 ]
