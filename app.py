@@ -1,11 +1,13 @@
 import streamlit as st
 import pandas as pd
 from fpdf import FPDF
-from datetime import datetime
+from datetime import datetime, date
 from zoneinfo import ZoneInfo
 import json
 import os
 import re
+import io
+import time
 import base64
 import unicodedata
 import requests
@@ -35,7 +37,8 @@ st.markdown("""
     div[data-baseweb="select"] span,
     input,
     textarea,
-    div[data-testid="stNumberInput"] input {
+    div[data-testid="stNumberInput"] input,
+    div[data-testid="stDateInput"] input {
         background-color: #FFFFFF !important;
         color: #111111 !important;
         border: 1px solid #BDBDBD !important;
@@ -47,13 +50,16 @@ st.markdown("""
         background-color: #FFFFFF !important;
     }
 
-    div.stButton > button {
+    div.stButton > button,
+    div.stDownloadButton > button {
         background-color: #D32F2F !important;
         border: none !important;
         font-weight: bold;
     }
-    div.stButton > button * { color: #FFFFFF !important; }
-    div.stButton > button:hover { background-color: #B71C1C !important; }
+    div.stButton > button *,
+    div.stDownloadButton > button * { color: #FFFFFF !important; }
+    div.stButton > button:hover,
+    div.stDownloadButton > button:hover { background-color: #B71C1C !important; }
 
     div[data-testid="stCheckbox"] label,
     div[data-testid="stCheckbox"] span,
@@ -133,6 +139,7 @@ MEUS_EMAILS = [
 
 ARQUIVO_JSON_DISPLAYS = "displays.json"
 ARQUIVO_JSON_SAIDAS = "saidas_displays.json"
+ARQUIVO_JSON_ENTRADAS = "entradas_displays.json"
 ARQUIVO_JSON_PRESETS = "presets_email.json"
 ARQUIVO_TXT_LEGADO = "displays.txt"
 PASTA_IMAGENS = "imagens_displays"
@@ -149,7 +156,7 @@ CODIGOS_ROYAL_PADRAO = {
 }
 
 
-# --- PERSISTÊNCIA SEGURA VIA API DO GITHUB + DISCO LOCAL (COM CACHE RÁPIDO) ---
+# --- PERSISTÊNCIA SEGURA VIA API DO GITHUB + DISCO LOCAL (COM CACHE E RETRY) ---
 @st.cache_resource
 def _get_http_session():
     return requests.Session()
@@ -183,7 +190,7 @@ def _escrever_bytes_atomico(caminho_arquivo, conteudo_bytes):
         f.write(conteudo_bytes)
     os.replace(tmp_path, caminho_arquivo)
 
-def _enviar_bytes_github(caminho_repo, conteudo_bytes, mensagem_commit):
+def _enviar_bytes_github(caminho_repo, conteudo_bytes, mensagem_commit, tentativas=3):
     token, repo, branch = _github_config()
     if not token or not repo:
         return False, "GITHUB_TOKEN ou GITHUB_REPO não configurados nos Secrets."
@@ -193,28 +200,40 @@ def _enviar_bytes_github(caminho_repo, conteudo_bytes, mensagem_commit):
     headers = _github_headers(token)
     session = _get_http_session()
 
-    try:
-        sha_atual = None
-        get_resp = session.get(url, headers=headers, params={"ref": branch}, timeout=12)
-        if get_resp.status_code == 200:
-            sha_atual = get_resp.json().get("sha")
-        elif get_resp.status_code not in (200, 404):
-            return False, f"Erro ao consultar {caminho_api} no GitHub (HTTP {get_resp.status_code})."
+    ultimo_erro = "Erro desconhecido"
+    for tentativa in range(tentativas):
+        try:
+            sha_atual = None
+            get_resp = session.get(url, headers=headers, params={"ref": branch}, timeout=12)
+            if get_resp.status_code == 200:
+                sha_atual = get_resp.json().get("sha")
+            elif get_resp.status_code not in (200, 404):
+                ultimo_erro = f"Erro ao consultar {caminho_api} no GitHub (HTTP {get_resp.status_code})."
+                time.sleep(0.4 * (tentativa + 1))
+                continue
 
-        payload = {
-            "message": mensagem_commit,
-            "content": base64.b64encode(conteudo_bytes).decode("utf-8"),
-            "branch": branch,
-        }
-        if sha_atual:
-            payload["sha"] = sha_atual
+            payload = {
+                "message": mensagem_commit,
+                "content": base64.b64encode(conteudo_bytes).decode("utf-8"),
+                "branch": branch,
+            }
+            if sha_atual:
+                payload["sha"] = sha_atual
 
-        put_resp = session.put(url, headers=headers, json=payload, timeout=15)
-        if put_resp.status_code in (200, 201):
-            return True, "OK"
-        return False, f"Erro HTTP {put_resp.status_code} ao gravar {caminho_api}: {put_resp.text[:180]}"
-    except Exception as e:
-        return False, f"Falha de rede ao gravar {caminho_api} no GitHub: {e}"
+            put_resp = session.put(url, headers=headers, json=payload, timeout=15)
+            if put_resp.status_code in (200, 201):
+                return True, "OK"
+
+            ultimo_erro = f"Erro HTTP {put_resp.status_code} ao gravar {caminho_api}: {put_resp.text[:180]}"
+            if put_resp.status_code in (409, 422):
+                time.sleep(0.5 * (tentativa + 1))
+                continue
+            break
+        except Exception as e:
+            ultimo_erro = f"Falha de rede ao gravar {caminho_api} no GitHub: {e}"
+            time.sleep(0.4 * (tentativa + 1))
+
+    return False, ultimo_erro
 
 def _ler_bytes_github_direto(caminho_repo):
     token, repo, branch = _github_config()
@@ -476,33 +495,78 @@ def carregar_e_sincronizar_displays(forcar_github=False):
 
     return dados
 
-def upsert_display_json(codigo_royal, nome_display, filial, saldo, caminho_imagem=None):
+
+# --- HISTÓRICO DE ENTRADAS E AJUSTES DE ESTOQUE ---
+def carregar_entradas_json(forcar_github=False):
+    dados = carregar_json_persistente(ARQUIVO_JSON_ENTRADAS, None, forcar_github=forcar_github)
+    if dados is None:
+        salvar_json_persistente(ARQUIVO_JSON_ENTRADAS, [], "Inicializa entradas_displays.json")
+        return []
+    return dados if isinstance(dados, list) else []
+
+def registrar_movimentacoes_entrada_em_lote(lista_registros, mensagem_commit="Registra entrada/ajuste de estoque"):
+    if not lista_registros:
+        return True
+    entradas = carregar_entradas_json(forcar_github=True)
+    entradas.extend(lista_registros)
+    return salvar_json_persistente(ARQUIVO_JSON_ENTRADAS, entradas, mensagem_commit)
+
+def upsert_display_json(codigo_royal, nome_display, filial, saldo, caminho_imagem=None, observacao=""):
     dados = carregar_e_sincronizar_displays(forcar_github=True)
     nome_upper = nome_display.strip().upper()
     royal_upper = str(codigo_royal or "").strip().upper()
-    saldo_int = int(saldo)
+    saldo_int = max(0, int(saldo))
+    data_hora_agora = agora_br().strftime("%d/%m/%Y %H:%M")
 
     for item in dados:
         if item["nome"] == nome_upper:
             if royal_upper:
                 item["codigo_royal"] = royal_upper
             item["imagem"] = _resolver_imagem_por_codigo_royal(item["codigo_royal"], nome_display=nome_upper)
+            saldo_anterior = int(item["saldos_por_filial"].get(filial, 0))
             item["saldos_por_filial"][filial] = saldo_int
             ok = salvar_displays_json(dados, f"Atualiza display {nome_upper} ({filial})")
+            if ok:
+                registrar_movimentacoes_entrada_em_lote([{
+                    "data_hora": data_hora_agora,
+                    "tipo_operacao": "Cadastro / Ajuste Exato (=)",
+                    "codigo_royal": item.get("codigo_royal", ""),
+                    "display": nome_upper,
+                    "filial": filial,
+                    "saldo_anterior": saldo_anterior,
+                    "diferenca": saldo_int - saldo_anterior,
+                    "saldo_novo": saldo_int,
+                    "observacao": observacao.strip()
+                }], f"Registra ajuste cadastro {nome_upper} ({filial})")
             return "atualizado", ok
 
-    dados.append(_estrutura_padrao_item(
+    novo_item = _estrutura_padrao_item(
         nome_upper,
         codigo_royal=royal_upper,
         saldo_inicial=saldo_int,
         filial_inicial=filial,
         imagem=caminho_imagem
-    ))
+    )
+    dados.append(novo_item)
     ok = salvar_displays_json(dados, f"Cadastra novo display {nome_upper}")
+    if ok:
+        registrar_movimentacoes_entrada_em_lote([{
+            "data_hora": data_hora_agora,
+            "tipo_operacao": "Novo Cadastro",
+            "codigo_royal": novo_item.get("codigo_royal", ""),
+            "display": nome_upper,
+            "filial": filial,
+            "saldo_anterior": 0,
+            "diferenca": saldo_int,
+            "saldo_novo": saldo_int,
+            "observacao": observacao.strip()
+        }], f"Registra novo cadastro {nome_upper}")
     return "criado", ok
 
-def atualizar_estoque_existente(nome_display, filial, novo_saldo=None, acrescimo=None, novo_codigo_royal=None, caminho_imagem=None):
+def atualizar_estoque_existente(nome_display, filial, novo_saldo=None, acrescimo=None, novo_codigo_royal=None, caminho_imagem=None, observacao="", tipo_operacao_label="Ajuste de Estoque"):
     dados = carregar_e_sincronizar_displays(forcar_github=True)
+    data_hora_agora = agora_br().strftime("%d/%m/%Y %H:%M")
+
     for item in dados:
         if item["nome"] == nome_display:
             if novo_codigo_royal is not None and novo_codigo_royal.strip():
@@ -510,18 +574,39 @@ def atualizar_estoque_existente(nome_display, filial, novo_saldo=None, acrescimo
             item["imagem"] = _resolver_imagem_por_codigo_royal(item.get("codigo_royal", ""), nome_display=item.get("nome", ""))
             saldo_atual = int(item["saldos_por_filial"].get(filial, 0))
             if acrescimo is not None:
-                item["saldos_por_filial"][filial] = max(0, saldo_atual + int(acrescimo))
+                saldo_final = max(0, saldo_atual + int(acrescimo))
             elif novo_saldo is not None:
-                item["saldos_por_filial"][filial] = max(0, int(novo_saldo))
-            return salvar_displays_json(dados, f"Ajuste de estoque: {nome_display} ({filial})")
+                saldo_final = max(0, int(novo_saldo))
+            else:
+                saldo_final = saldo_atual
+
+            item["saldos_por_filial"][filial] = saldo_final
+            ok = salvar_displays_json(dados, f"Ajuste de estoque: {nome_display} ({filial})")
+            if ok:
+                registrar_movimentacoes_entrada_em_lote([{
+                    "data_hora": data_hora_agora,
+                    "tipo_operacao": tipo_operacao_label,
+                    "codigo_royal": item.get("codigo_royal", ""),
+                    "display": nome_display,
+                    "filial": filial,
+                    "saldo_anterior": saldo_atual,
+                    "diferenca": saldo_final - saldo_atual,
+                    "saldo_novo": saldo_final,
+                    "observacao": observacao.strip()
+                }], f"Registra {tipo_operacao_label}: {nome_display} ({filial})")
+            return ok
     return False
 
-def atualizar_saldos_multiplas_filiais(nome_display, valores_por_filial, modo="somar"):
+def atualizar_saldos_multiplas_filiais(nome_display, valores_por_filial, modo="somar", observacao=""):
     dados = carregar_e_sincronizar_displays(forcar_github=True)
     alteracoes = []
+    registros_mov = []
+    data_hora_agora = agora_br().strftime("%d/%m/%Y %H:%M")
+
     for item in dados:
         if item["nome"] == nome_display:
             saldos = item.setdefault("saldos_por_filial", {f: 0 for f in TODAS_FILIAIS})
+            royal_item = item.get("codigo_royal", "")
             for filial, val in valores_por_filial.items():
                 if val is None:
                     continue
@@ -530,12 +615,32 @@ def atualizar_saldos_multiplas_filiais(nome_display, valores_por_filial, modo="s
                     if int(val) == 0:
                         continue
                     novo = max(0, atual + int(val))
+                    tipo_op = "Entrada em Lote (+)"
                 else:
                     novo = max(0, int(val))
+                    tipo_op = "Saldo Exato em Lote (=)"
+
                 saldos[filial] = novo
                 alteracoes.append(f"{filial}: {atual} -> {novo}")
+                registros_mov.append({
+                    "data_hora": data_hora_agora,
+                    "tipo_operacao": tipo_op,
+                    "codigo_royal": royal_item,
+                    "display": nome_display,
+                    "filial": filial,
+                    "saldo_anterior": atual,
+                    "diferenca": novo - atual,
+                    "saldo_novo": novo,
+                    "observacao": observacao.strip()
+                })
+
             if alteracoes:
                 ok = salvar_displays_json(dados, f"Atualiza saldos em lote: {nome_display}")
+                if ok and registros_mov:
+                    registrar_movimentacoes_entrada_em_lote(
+                        registros_mov,
+                        f"Registra movimentação em lote: {nome_display}"
+                    )
                 return ok, alteracoes
             return True, alteracoes
     return False, alteracoes
@@ -604,6 +709,52 @@ def carregar_saidas_json(forcar_github=False):
         salvar_json_persistente(ARQUIVO_JSON_SAIDAS, [], "Inicializa saidas_displays.json")
         return []
     return dados if isinstance(dados, list) else []
+
+
+# --- HELPERS DE FILTRO POR DATA E EXPORTAÇÃO ---
+def _filtrar_dataframe_por_periodo(df, data_ini, data_fim, coluna_data="data_hora"):
+    if df.empty or coluna_data not in df.columns:
+        return df
+    datas_parse = pd.to_datetime(df[coluna_data], format="%d/%m/%Y %H:%M", errors="coerce").dt.date
+    mask = pd.Series(True, index=df.index)
+    if data_ini is not None:
+        mask &= datas_parse.isna() | (datas_parse >= data_ini)
+    if data_fim is not None:
+        mask &= datas_parse.isna() | (datas_parse <= data_fim)
+    return df[mask]
+
+def _renderizar_botoes_exportacao(df_export, prefixo_arquivo, key_prefix):
+    if df_export.empty:
+        return
+    ts = agora_br().strftime("%Y%m%d_%H%M")
+    csv_bytes = df_export.to_csv(index=False, sep=";", encoding="utf-8-sig").encode("utf-8-sig")
+
+    col_exp1, col_exp2 = st.columns(2)
+    with col_exp1:
+        st.download_button(
+            label="📥 Baixar CSV (Excel)",
+            data=csv_bytes,
+            file_name=f"{prefixo_arquivo}_{ts}.csv",
+            mime="text/csv",
+            use_container_width=True,
+            key=f"{key_prefix}_csv"
+        )
+    with col_exp2:
+        try:
+            buffer_xlsx = io.BytesIO()
+            with pd.ExcelWriter(buffer_xlsx, engine="openpyxl") as writer:
+                df_export.to_excel(writer, index=False, sheet_name="Historico")
+            st.download_button(
+                label="📊 Baixar Planilha (.xlsx)",
+                data=buffer_xlsx.getvalue(),
+                file_name=f"{prefixo_arquivo}_{ts}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+                key=f"{key_prefix}_xlsx"
+            )
+        except Exception:
+            pass
+
 
 # --- PRESETS DE TEXTO DO E-MAIL ---
 def presets_padrao():
@@ -909,7 +1060,7 @@ if not github_ativo():
 
 tela_atual = st.radio(
     "Tela:",
-    ["🚀 Emissão Rápida", "📊 Estoque e Saídas por Filial"],
+    ["🚀 Emissão Rápida", "📊 Estoque, Entradas e Saídas"],
     horizontal=True,
     key="tela_atual_radio"
 )
@@ -919,11 +1070,18 @@ dados_displays = carregar_e_sincronizar_displays()
 lista_displays = [item["nome"] for item in dados_displays]
 presets_email = carregar_presets_json()
 saidas_atuais = carregar_saidas_json()
+entradas_atuais = carregar_entradas_json()
 
-# --- TELA EXCLUSIVA: ESTOQUE E SAÍDAS POR FILIAL ---
-if tela_atual == "📊 Estoque e Saídas por Filial":
-    st.subheader("📊 Estoque e Saídas por Filial")
-    filial_visao = st.selectbox("Selecione a Filial:", ["Todas"] + TODAS_FILIAIS, key="visao_filial_sel")
+# --- TELA EXCLUSIVA: ESTOQUE, ENTRADAS E SAÍDAS POR FILIAL ---
+if tela_atual == "📊 Estoque, Entradas e Saídas":
+    st.subheader("📊 Estoque, Entradas e Saídas por Filial")
+    col_vf1, col_vf2, col_vf3 = st.columns([2, 1, 1])
+    with col_vf1:
+        filial_visao = st.selectbox("Selecione a Filial:", ["Todas"] + TODAS_FILIAIS, key="visao_filial_sel")
+    with col_vf2:
+        data_ini_visao = st.date_input("Data Inicial:", value=None, format="DD/MM/YYYY", key="visao_data_ini")
+    with col_vf3:
+        data_fim_visao = st.date_input("Data Final:", value=None, format="DD/MM/YYYY", key="visao_data_fim")
 
     linhas_estoque = []
     filiais_alvo = TODAS_FILIAIS if filial_visao == "Todas" else [filial_visao]
@@ -946,25 +1104,89 @@ if tela_atual == "📊 Estoque e Saídas por Filial":
         st.info("Nenhum display cadastrado.")
     else:
         st.dataframe(df_est_visao, use_container_width=True, hide_index=True)
+        _renderizar_botoes_exportacao(df_est_visao, f"estoque_atual_{_slug_arquivo(filial_visao)}", "exp_est_visao")
 
     st.divider()
-    st.markdown("### 📤 Saídas Registradas")
+    aba_v_saidas, aba_v_entradas = st.tabs(["📤 Saídas Registradas", "📥 Entradas e Ajustes de Estoque"])
 
-    if not saidas_atuais:
-        st.info("Nenhuma saída registrada.")
-    else:
-        df_saidas_visao = pd.DataFrame(saidas_atuais)
-        if filial_visao != "Todas" and "filial" in df_saidas_visao.columns:
-            df_saidas_visao = df_saidas_visao[df_saidas_visao["filial"] == filial_visao]
-
-        total_saidas_qtd = int(df_saidas_visao["quantidade"].sum()) if not df_saidas_visao.empty and "quantidade" in df_saidas_visao.columns else 0
-        st.caption(f"Filial: **{filial_visao}**  |  Registros de saída: **{len(df_saidas_visao)}**  |  Total que saiu: **{total_saidas_qtd}**")
-
-        if df_saidas_visao.empty:
-            st.info(f"Nenhuma saída registrada para {filial_visao}.")
+    with aba_v_saidas:
+        if not saidas_atuais:
+            st.info("Nenhuma saída registrada.")
         else:
-            colunas_saidas = [c for c in ["data_hora", "id_recibo", "codigo_royal", "display", "quantidade", "filial", "codigo_cliente", "nome_cliente", "observacao"] if c in df_saidas_visao.columns]
-            st.dataframe(df_saidas_visao[colunas_saidas].iloc[::-1], use_container_width=True, hide_index=True)
+            df_saidas_visao = pd.DataFrame(saidas_atuais)
+            if filial_visao != "Todas" and "filial" in df_saidas_visao.columns:
+                df_saidas_visao = df_saidas_visao[df_saidas_visao["filial"] == filial_visao]
+
+            opcoes_disp_v = sorted(df_saidas_visao["display"].dropna().unique().tolist()) if "display" in df_saidas_visao.columns else []
+            col_vs1, col_vs2 = st.columns(2)
+            with col_vs1:
+                disp_visao_s = st.selectbox("Filtrar Display (Saídas):", ["Todos"] + opcoes_disp_v, key="visao_disp_saida")
+            with col_vs2:
+                busca_visao_s = st.text_input("Buscar Cliente / Cód. Royal / Recibo:", key="visao_busca_saida").strip().lower()
+
+            if disp_visao_s != "Todos" and "display" in df_saidas_visao.columns:
+                df_saidas_visao = df_saidas_visao[df_saidas_visao["display"] == disp_visao_s]
+
+            df_saidas_visao = _filtrar_dataframe_por_periodo(df_saidas_visao, data_ini_visao, data_fim_visao, "data_hora")
+
+            if busca_visao_s and not df_saidas_visao.empty:
+                mask_vs = (
+                    df_saidas_visao.get("codigo_royal", pd.Series("", index=df_saidas_visao.index)).astype(str).str.lower().str.contains(busca_visao_s, na=False)
+                    | df_saidas_visao.get("nome_cliente", pd.Series("", index=df_saidas_visao.index)).astype(str).str.lower().str.contains(busca_visao_s, na=False)
+                    | df_saidas_visao.get("codigo_cliente", pd.Series("", index=df_saidas_visao.index)).astype(str).str.lower().str.contains(busca_visao_s, na=False)
+                    | df_saidas_visao.get("id_recibo", pd.Series("", index=df_saidas_visao.index)).astype(str).str.lower().str.contains(busca_visao_s, na=False)
+                )
+                df_saidas_visao = df_saidas_visao[mask_vs]
+
+            total_saidas_qtd = int(df_saidas_visao["quantidade"].sum()) if not df_saidas_visao.empty and "quantidade" in df_saidas_visao.columns else 0
+            st.caption(f"Filial: **{filial_visao}**  |  Registros de saída: **{len(df_saidas_visao)}**  |  Total que saiu: **{total_saidas_qtd}**")
+
+            if df_saidas_visao.empty:
+                st.info("Nenhuma saída encontrada para os filtros selecionados.")
+            else:
+                colunas_saidas = [c for c in ["data_hora", "id_recibo", "codigo_royal", "display", "quantidade", "filial", "codigo_cliente", "nome_cliente", "observacao"] if c in df_saidas_visao.columns]
+                df_saidas_exibir = df_saidas_visao[colunas_saidas].iloc[::-1]
+                st.dataframe(df_saidas_exibir, use_container_width=True, hide_index=True)
+                _renderizar_botoes_exportacao(df_saidas_exibir, f"saidas_displays_{_slug_arquivo(filial_visao)}", "exp_saidas_visao")
+
+    with aba_v_entradas:
+        if not entradas_atuais:
+            st.info("Nenhuma entrada ou ajuste de estoque registrado ainda.")
+        else:
+            df_entradas_visao = pd.DataFrame(entradas_atuais)
+            if filial_visao != "Todas" and "filial" in df_entradas_visao.columns:
+                df_entradas_visao = df_entradas_visao[df_entradas_visao["filial"] == filial_visao]
+
+            opcoes_disp_e = sorted(df_entradas_visao["display"].dropna().unique().tolist()) if "display" in df_entradas_visao.columns else []
+            col_ve1, col_ve2 = st.columns(2)
+            with col_ve1:
+                disp_visao_e = st.selectbox("Filtrar Display (Entradas):", ["Todos"] + opcoes_disp_e, key="visao_disp_entrada")
+            with col_ve2:
+                busca_visao_e = st.text_input("Buscar Cód. Royal / Operação / Obs:", key="visao_busca_entrada").strip().lower()
+
+            if disp_visao_e != "Todos" and "display" in df_entradas_visao.columns:
+                df_entradas_visao = df_entradas_visao[df_entradas_visao["display"] == disp_visao_e]
+
+            df_entradas_visao = _filtrar_dataframe_por_periodo(df_entradas_visao, data_ini_visao, data_fim_visao, "data_hora")
+
+            if busca_visao_e and not df_entradas_visao.empty:
+                mask_ve = (
+                    df_entradas_visao.get("codigo_royal", pd.Series("", index=df_entradas_visao.index)).astype(str).str.lower().str.contains(busca_visao_e, na=False)
+                    | df_entradas_visao.get("tipo_operacao", pd.Series("", index=df_entradas_visao.index)).astype(str).str.lower().str.contains(busca_visao_e, na=False)
+                    | df_entradas_visao.get("observacao", pd.Series("", index=df_entradas_visao.index)).astype(str).str.lower().str.contains(busca_visao_e, na=False)
+                )
+                df_entradas_visao = df_entradas_visao[mask_ve]
+
+            saldo_liquido_mov = int(df_entradas_visao["diferenca"].sum()) if not df_entradas_visao.empty and "diferenca" in df_entradas_visao.columns else 0
+            st.caption(f"Filial: **{filial_visao}**  |  Movimentações: **{len(df_entradas_visao)}**  |  Variação líquida no período: **{saldo_liquido_mov:+d}**")
+
+            if df_entradas_visao.empty:
+                st.info("Nenhuma entrada ou ajuste encontrado para os filtros selecionados.")
+            else:
+                colunas_entradas = [c for c in ["data_hora", "tipo_operacao", "codigo_royal", "display", "filial", "saldo_anterior", "diferenca", "saldo_novo", "observacao"] if c in df_entradas_visao.columns]
+                df_entradas_exibir = df_entradas_visao[colunas_entradas].iloc[::-1]
+                st.dataframe(df_entradas_exibir, use_container_width=True, hide_index=True)
+                _renderizar_botoes_exportacao(df_entradas_exibir, f"entradas_estoque_{_slug_arquivo(filial_visao)}", "exp_entradas_visao")
 
     st.stop()
 
@@ -991,11 +1213,20 @@ with st.expander("🧪 Status da Persistência (GitHub) e Leitura dos JSONs"):
             _limpar_caches_github()
             st.rerun()
 
-    aba_t_saidas, aba_t_disp, aba_t_preset = st.tabs(["📤 Saídas (JSON)", "📦 Displays (JSON)", "✉️ Presets (JSON)"])
+    aba_t_saidas, aba_t_entradas, aba_t_disp, aba_t_preset = st.tabs([
+        "📤 Saídas (JSON)",
+        "📥 Entradas/Ajustes (JSON)",
+        "📦 Displays (JSON)",
+        "✉️ Presets (JSON)"
+    ])
 
     with aba_t_saidas:
         st.write("Total de registros em saidas_displays.json:", len(saidas_atuais))
         st.json(saidas_atuais)
+
+    with aba_t_entradas:
+        st.write("Total de registros em entradas_displays.json:", len(entradas_atuais))
+        st.json(entradas_atuais)
 
     with aba_t_disp:
         st.json(dados_displays)
@@ -1028,6 +1259,7 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
         with c4:
             saldo_cadastro = st.number_input("Saldo:", min_value=0, step=1, value=0, key="saldo_display_json")
 
+        obs_cad = st.text_input("Observação da entrada/cadastro (Opcional):", placeholder="Ex: Recebimento inicial / NF 1234", key="obs_cad_json")
         st.caption("A imagem será salva no GitHub e vinculada pelo Código Royal (ex.: `ROYMMK1234.png`) ou pelo nome do display.")
         foto_cad = st.file_uploader("Upload de foto:", type=["png", "jpg", "jpeg"], key="foto_cad_json")
 
@@ -1035,7 +1267,14 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
             if novo_display_input.strip():
                 royal_limpo = royal_cad.strip().upper()
                 caminho_foto = salvar_imagem_upload(foto_cad, royal_limpo, nome_display=novo_display_input)
-                status, ok_gh = upsert_display_json(royal_limpo, novo_display_input, filial_cadastro, saldo_cadastro, caminho_imagem=caminho_foto)
+                status, ok_gh = upsert_display_json(
+                    royal_limpo,
+                    novo_display_input,
+                    filial_cadastro,
+                    saldo_cadastro,
+                    caminho_imagem=caminho_foto,
+                    observacao=obs_cad
+                )
                 sufixo_gh = " e sincronizado no GitHub!" if ok_gh and github_ativo() else "!"
                 if status == "criado":
                     st.session_state["msg_estoque_atualizado"] = f"✅ Display cadastrado em {filial_cadastro} com saldo {int(saldo_cadastro)}{sufixo_gh}"
@@ -1072,9 +1311,11 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
                 )
                 entradas_filiais[fl] = _parse_valor_opcional_enter(txt_val)
 
+            obs_lote = st.text_input("Observação da movimentação em lote (Opcional):", placeholder="Ex: Reposição semanal / Inventário", key="obs_lote_json")
+
             if st.button("📥 Incluir Saldo", use_container_width=True, key="btn_incluir_saldo_lote"):
                 modo_op = "somar" if modo_lote.startswith("Somar") else "definir"
-                ok, resumo_alt = atualizar_saldos_multiplas_filiais(disp_lote, entradas_filiais, modo=modo_op)
+                ok, resumo_alt = atualizar_saldos_multiplas_filiais(disp_lote, entradas_filiais, modo=modo_op, observacao=obs_lote)
                 if ok and resumo_alt:
                     st.session_state["msg_estoque_atualizado"] = f"✅ Saldos atualizados para '{disp_lote}': " + " | ".join(resumo_alt)
                 elif ok:
@@ -1122,9 +1363,12 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
             if tipo_ajuste == "Somar entrada (+)":
                 qtd_entrada = st.number_input("Quantidade de entrada:", min_value=0, step=1, value=0, key="qtd_entrada_est")
                 novo_saldo_previsto = saldo_atual_est + int(qtd_entrada)
+                label_op_est = "Entrada de Estoque (+)"
             else:
                 novo_saldo_previsto = st.number_input("Novo saldo exato:", min_value=0, step=1, value=saldo_atual_est, key="novo_saldo_exato_est")
+                label_op_est = "Ajuste de Saldo Exato (=)"
 
+            obs_est = st.text_input("Observação da entrada/ajuste (Opcional):", placeholder="Ex: Recebimento Royal / Contagem física", key="obs_est_json")
             st.caption(f"Prévia após salvar: **{saldo_atual_est}** → **{int(novo_saldo_previsto)}** em **{filial_est}**")
 
             confirmar_ajuste = st.checkbox("Confirmo a atualização no displays.json", key="conf_ajuste_est")
@@ -1138,7 +1382,9 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
                         filial=filial_est,
                         novo_saldo=int(novo_saldo_previsto),
                         novo_codigo_royal=royal_edit,
-                        caminho_imagem=nova_img
+                        caminho_imagem=nova_img,
+                        observacao=obs_est,
+                        tipo_operacao_label=label_op_est
                     )
                     if ok_upd:
                         st.session_state["msg_estoque_atualizado"] = (
@@ -1185,44 +1431,100 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
 if "manter_expander_estoque" in st.session_state:
     del st.session_state["manter_expander_estoque"]
 
-# --- CONSULTA DO QUE JÁ SAIU ---
-with st.expander("📊 Consultar Saídas de Displays"):
-    if not saidas_atuais:
-        st.info("Nenhuma saída real registrada ainda.")
-    else:
-        df_saidas = pd.DataFrame(saidas_atuais)
+# --- CONSULTA RÁPIDA DE SAÍDAS E ENTRADAS (COM FILTRO POR DATA E EXPORTAÇÃO) ---
+with st.expander("📊 Consultar Histórico de Saídas e Entradas (Por Data / Filial)"):
+    aba_hist_saidas, aba_hist_entradas = st.tabs(["📤 Histórico de Saídas", "📥 Histórico de Entradas / Ajustes"])
 
-        f1, f2 = st.columns(2)
-        with f1:
-            filtro_filial = st.selectbox("Filtrar por Filial:", ["Todas"] + TODAS_FILIAIS, key="filtro_saida_filial")
-        with f2:
-            opcoes_disp_saida = sorted(df_saidas["display"].dropna().unique().tolist()) if "display" in df_saidas.columns else []
-            filtro_display = st.selectbox("Filtrar por Display:", ["Todos"] + opcoes_disp_saida, key="filtro_saida_display")
-
-        busca_texto = st.text_input("Buscar por Cód. Royal, Cliente ou ID do Recibo:", placeholder="Ex: 17129 ou PET MANIA", key="busca_saida_texto").strip().lower()
-
-        df_filtrado = df_saidas.copy()
-        if filtro_filial != "Todas" and "filial" in df_filtrado.columns:
-            df_filtrado = df_filtrado[df_filtrado["filial"] == filtro_filial]
-        if filtro_display != "Todos" and "display" in df_filtrado.columns:
-            df_filtrado = df_filtrado[df_filtrado["display"] == filtro_display]
-        if busca_texto:
-            mask_s = (
-                df_filtrado.get("codigo_royal", pd.Series("", index=df_filtrado.index)).astype(str).str.lower().str.contains(busca_texto, na=False)
-                | df_filtrado.get("nome_cliente", pd.Series("", index=df_filtrado.index)).astype(str).str.lower().str.contains(busca_texto, na=False)
-                | df_filtrado.get("codigo_cliente", pd.Series("", index=df_filtrado.index)).astype(str).str.lower().str.contains(busca_texto, na=False)
-                | df_filtrado.get("id_recibo", pd.Series("", index=df_filtrado.index)).astype(str).str.lower().str.contains(busca_texto, na=False)
-            )
-            df_filtrado = df_filtrado[mask_s]
-
-        total_qtd_saiu = int(df_filtrado["quantidade"].sum()) if not df_filtrado.empty and "quantidade" in df_filtrado.columns else 0
-        st.caption(f"Registros encontrados: **{len(df_filtrado)}**  |  Total de unidades que saíram: **{total_qtd_saiu}**")
-
-        colunas_exibir = [c for c in ["data_hora", "id_recibo", "codigo_royal", "display", "quantidade", "filial", "codigo_cliente", "nome_cliente", "observacao"] if c in df_filtrado.columns]
-        if colunas_exibir:
-            st.dataframe(df_filtrado[colunas_exibir].iloc[::-1], use_container_width=True, hide_index=True)
+    with aba_hist_saidas:
+        if not saidas_atuais:
+            st.info("Nenhuma saída real registrada ainda.")
         else:
-            st.dataframe(df_filtrado.iloc[::-1], use_container_width=True, hide_index=True)
+            df_saidas = pd.DataFrame(saidas_atuais)
+
+            f1, f2 = st.columns(2)
+            with f1:
+                filtro_filial = st.selectbox("Filtrar por Filial:", ["Todas"] + TODAS_FILIAIS, key="filtro_saida_filial")
+            with f2:
+                opcoes_disp_saida = sorted(df_saidas["display"].dropna().unique().tolist()) if "display" in df_saidas.columns else []
+                filtro_display = st.selectbox("Filtrar por Display:", ["Todos"] + opcoes_disp_saida, key="filtro_saida_display")
+
+            d1, d2 = st.columns(2)
+            with d1:
+                filtro_saida_dt_ini = st.date_input("Data Inicial:", value=None, format="DD/MM/YYYY", key="filtro_saida_dt_ini")
+            with d2:
+                filtro_saida_dt_fim = st.date_input("Data Final:", value=None, format="DD/MM/YYYY", key="filtro_saida_dt_fim")
+
+            busca_texto = st.text_input("Buscar por Cód. Royal, Cliente ou ID do Recibo:", placeholder="Ex: 17129 ou PET MANIA", key="busca_saida_texto").strip().lower()
+
+            df_filtrado = df_saidas.copy()
+            if filtro_filial != "Todas" and "filial" in df_filtrado.columns:
+                df_filtrado = df_filtrado[df_filtrado["filial"] == filtro_filial]
+            if filtro_display != "Todos" and "display" in df_filtrado.columns:
+                df_filtrado = df_filtrado[df_filtrado["display"] == filtro_display]
+
+            df_filtrado = _filtrar_dataframe_por_periodo(df_filtrado, filtro_saida_dt_ini, filtro_saida_dt_fim, "data_hora")
+
+            if busca_texto and not df_filtrado.empty:
+                mask_s = (
+                    df_filtrado.get("codigo_royal", pd.Series("", index=df_filtrado.index)).astype(str).str.lower().str.contains(busca_texto, na=False)
+                    | df_filtrado.get("nome_cliente", pd.Series("", index=df_filtrado.index)).astype(str).str.lower().str.contains(busca_texto, na=False)
+                    | df_filtrado.get("codigo_cliente", pd.Series("", index=df_filtrado.index)).astype(str).str.lower().str.contains(busca_texto, na=False)
+                    | df_filtrado.get("id_recibo", pd.Series("", index=df_filtrado.index)).astype(str).str.lower().str.contains(busca_texto, na=False)
+                )
+                df_filtrado = df_filtrado[mask_s]
+
+            total_qtd_saiu = int(df_filtrado["quantidade"].sum()) if not df_filtrado.empty and "quantidade" in df_filtrado.columns else 0
+            st.caption(f"Registros encontrados: **{len(df_filtrado)}**  |  Total de unidades que saíram: **{total_qtd_saiu}**")
+
+            colunas_exibir = [c for c in ["data_hora", "id_recibo", "codigo_royal", "display", "quantidade", "filial", "codigo_cliente", "nome_cliente", "observacao"] if c in df_filtrado.columns]
+            df_saida_final = df_filtrado[colunas_exibir].iloc[::-1] if colunas_exibir else df_filtrado.iloc[::-1]
+            st.dataframe(df_saida_final, use_container_width=True, hide_index=True)
+            _renderizar_botoes_exportacao(df_saida_final, "historico_saidas_displays", "exp_hist_saidas")
+
+    with aba_hist_entradas:
+        if not entradas_atuais:
+            st.info("Nenhuma entrada ou ajuste registrado ainda.")
+        else:
+            df_entradas = pd.DataFrame(entradas_atuais)
+
+            fe1, fe2 = st.columns(2)
+            with fe1:
+                filtro_ent_filial = st.selectbox("Filtrar por Filial:", ["Todas"] + TODAS_FILIAIS, key="filtro_ent_filial")
+            with fe2:
+                opcoes_disp_ent = sorted(df_entradas["display"].dropna().unique().tolist()) if "display" in df_entradas.columns else []
+                filtro_ent_display = st.selectbox("Filtrar por Display:", ["Todos"] + opcoes_disp_ent, key="filtro_ent_display")
+
+            de1, de2 = st.columns(2)
+            with de1:
+                filtro_ent_dt_ini = st.date_input("Data Inicial:", value=None, format="DD/MM/YYYY", key="filtro_ent_dt_ini")
+            with de2:
+                filtro_ent_dt_fim = st.date_input("Data Final:", value=None, format="DD/MM/YYYY", key="filtro_ent_dt_fim")
+
+            busca_ent_texto = st.text_input("Buscar por Cód. Royal, Tipo ou Observação:", placeholder="Ex: ROYMMK2952 ou NF", key="busca_ent_texto").strip().lower()
+
+            df_ent_filtrado = df_entradas.copy()
+            if filtro_ent_filial != "Todas" and "filial" in df_ent_filtrado.columns:
+                df_ent_filtrado = df_ent_filtrado[df_ent_filtrado["filial"] == filtro_ent_filial]
+            if filtro_ent_display != "Todos" and "display" in df_ent_filtrado.columns:
+                df_ent_filtrado = df_ent_filtrado[df_ent_filtrado["display"] == filtro_ent_display]
+
+            df_ent_filtrado = _filtrar_dataframe_por_periodo(df_ent_filtrado, filtro_ent_dt_ini, filtro_ent_dt_fim, "data_hora")
+
+            if busca_ent_texto and not df_ent_filtrado.empty:
+                mask_e = (
+                    df_ent_filtrado.get("codigo_royal", pd.Series("", index=df_ent_filtrado.index)).astype(str).str.lower().str.contains(busca_ent_texto, na=False)
+                    | df_ent_filtrado.get("tipo_operacao", pd.Series("", index=df_ent_filtrado.index)).astype(str).str.lower().str.contains(busca_ent_texto, na=False)
+                    | df_ent_filtrado.get("observacao", pd.Series("", index=df_ent_filtrado.index)).astype(str).str.lower().str.contains(busca_ent_texto, na=False)
+                )
+                df_ent_filtrado = df_ent_filtrado[mask_e]
+
+            var_liquida = int(df_ent_filtrado["diferenca"].sum()) if not df_ent_filtrado.empty and "diferenca" in df_ent_filtrado.columns else 0
+            st.caption(f"Registros encontrados: **{len(df_ent_filtrado)}**  |  Variação líquida de saldo: **{var_liquida:+d}**")
+
+            colunas_ent_exibir = [c for c in ["data_hora", "tipo_operacao", "codigo_royal", "display", "filial", "saldo_anterior", "diferenca", "saldo_novo", "observacao"] if c in df_ent_filtrado.columns]
+            df_ent_final = df_ent_filtrado[colunas_ent_exibir].iloc[::-1] if colunas_ent_exibir else df_ent_filtrado.iloc[::-1]
+            st.dataframe(df_ent_final, use_container_width=True, hide_index=True)
+            _renderizar_botoes_exportacao(df_ent_final, "historico_entradas_displays", "exp_hist_entradas")
 
 # --- SISTEMA DE BUSCA ---
 cliente = None
@@ -1355,7 +1657,6 @@ if cliente is not None and codigo_int is not None:
             alerta_erro("❌ Credenciais (Secrets) não cadastradas no Streamlit.")
         else:
             with st.spinner("Gerando recibo, disparando e-mail e salvando no GitHub..."):
-                
                 pdf = ReciboPDF()
                 
                 pdf.add_page()
@@ -1389,6 +1690,12 @@ if cliente is not None and codigo_int is not None:
                     observacao=observacao, 
                     is_test=is_test
                 )
+
+                if os.path.exists(nome_arquivo):
+                    try:
+                        os.remove(nome_arquivo)
+                    except OSError:
+                        pass
                 
                 if sucesso:
                     if modo_envio == "🔒 Teste Fechado (Só para mim - com aviso)":
