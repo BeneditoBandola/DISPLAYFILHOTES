@@ -2,6 +2,7 @@
   {
     "codigo_royal": "ROYMMK2952",
     "nome": "DISPLAY MINI CLIENTES - FILHOTES",
+    "grupo": "Geral",
     "imagem": null,
     "saldos_por_filial": {
       "São João da Boa Vista": 24,
@@ -13,6 +14,7 @@
   {
     "codigo_royal": "",
     "nome": "DISPLAY SLIM WET",
+    "grupo": "Geral",
     "imagem": null,
     "saldos_por_filial": {
       "São João da Boa Vista": 4,
@@ -24,6 +26,7 @@
   {
     "codigo_royal": "ROYMMK2982",
     "nome": "DISPLAY DE CHÃO FLEX 536 4B",
+    "grupo": "Geral",
     "imagem": "./DISPLAY DE CHAO FLEX 536 4B.jpg",
     "saldos_por_filial": {
       "São João da Boa Vista": 40,
@@ -35,6 +38,7 @@
   {
     "codigo_royal": "",
     "nome": "FAIXA DE GONDOLA INSTITUCIONAL",
+    "grupo": "Geral",
     "imagem": "./FAIXADEGONDOLAINSTITUCIONAL.jpeg",
     "saldos_por_filial": {
       "São João da Boa Vista": 3980,
@@ -46,6 +50,7 @@
   {
     "codigo_royal": "",
     "nome": "PLACA AQUI TEM ROYAL CANIN",
+    "grupo": "Royal",
     "imagem": "./PLACAAQUITEMROYALCANIN.jpeg",
     "saldos_por_filial": {
       "São João da Boa Vista": 51,
@@ -57,6 +62,7 @@
   {
     "codigo_royal": "",
     "nome": "WOOBLER A MARCA MAIS RECOMENDADA PELOS MEDICOS VETERINARIOS DO BRASIL",
+    "grupo": "Geral",
     "imagem": "./WOOBLERAMARCAMAISRECOMENDADAPELOSMEDICOSVETERINARIOSDOBRASIL.jpeg",
     "saldos_por_filial": {
       "São João da Boa Vista": 108,
@@ -68,6 +74,7 @@
   {
     "codigo_royal": "ROYMMK1032",
     "nome": "AC ACC VDF URINARY S/O 60G VALIDADE 01/02/2027",
+    "grupo": "Geral",
     "imagem": null,
     "saldos_por_filial": {
       "São João da Boa Vista": 47,
@@ -75,248 +82,5 @@
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
     }
-  },
-  {
-    "codigo_royal": "ROYMMK1032",
-    "nome": "AM ACC VDF URINARY S/O 60 G",
-    "imagem": null,
-    "saldos_por_filial": {
-      "São João da Boa Vista": 0,
-      "São José do Rio Preto": 0,
-      "Poços de Caldas": 0,
-      "Juiz de Fora": 0
-    },
-    "data_vencimento": "01/02/2027",
-    "eh_amostra": true
-  },
-  {
-    "codigo_royal": "ROYMMK1041",
-    "nome": "AM ACC VDC SATIETY SMALLD 100 G",
-    "imagem": null,
-    "saldos_por_filial": {
-      "São João da Boa Vista": 0,
-      "São José do Rio Preto": 0,
-      "Poços de Caldas": 0,
-      "Juiz de Fora": 0
-    },
-    "data_vencimento": "09/05/2027",
-    "eh_amostra": true
-  },
-  {
-    "codigo_royal": "ROYMMK1166",
-    "nome": "AM ACC VDF REN SPEC FELI 60G",
-    "imagem": null,
-    "saldos_por_filial": {
-      "São João da Boa Vista": 0,
-      "São José do Rio Preto": 0,
-      "Poços de Caldas": 0,
-      "Juiz de Fora": 0
-    },
-    "data_vencimento": "18/02/2027",
-    "eh_amostra": true
-  },
-  {
-    "codigo_royal": "ROYMMK1179",
-    "nome": "AM ACC VDC REN SPEC CANI 100G",
-    "imagem": null,
-    "saldos_por_filial": {
-      "São João da Boa Vista": 0,
-      "São José do Rio Preto": 0,
-      "Poços de Caldas": 0,
-      "Juiz de Fora": 0
-    },
-    "data_vencimento": "09/06/2027",
-    "eh_amostra": true
-  },
-  {
-    "codigo_royal": "ROYMMK1509",
-    "nome": "AM ACC SHN MINI JR 100G",
-    "imagem": null,
-    "saldos_por_filial": {
-      "São João da Boa Vista": 0,
-      "São José do Rio Preto": 0,
-      "Poços de Caldas": 0,
-      "Juiz de Fora": 0
-    },
-    "data_vencimento": "30/07/2027",
-    "eh_amostra": true
-  },
-  {
-    "codigo_royal": "ROYMMK1555",
-    "nome": "AM ACC RENAL SMALL DOG 100G",
-    "imagem": null,
-    "saldos_por_filial": {
-      "São João da Boa Vista": 0,
-      "São José do Rio Preto": 0,
-      "Poços de Caldas": 0,
-      "Juiz de Fora": 0
-    },
-    "data_vencimento": "05/03/2027",
-    "eh_amostra": true
-  },
-  {
-    "codigo_royal": "ROYMMK1601",
-    "nome": "AM ACC FHN FILHOTE CASTRADO 60G",
-    "imagem": null,
-    "saldos_por_filial": {
-      "São João da Boa Vista": 0,
-      "São José do Rio Preto": 0,
-      "Poços de Caldas": 0,
-      "Juiz de Fora": 0
-    },
-    "data_vencimento": "14/06/2027",
-    "eh_amostra": true
-  },
-  {
-    "codigo_royal": "ROYMMK2018",
-    "nome": "AM ACC VDF HYPO FELINE 60 G NOVA FORMULA",
-    "imagem": null,
-    "saldos_por_filial": {
-      "São João da Boa Vista": 0,
-      "São José do Rio Preto": 0,
-      "Poços de Caldas": 0,
-      "Juiz de Fora": 0
-    },
-    "data_vencimento": "04/03/2027",
-    "eh_amostra": true
-  },
-  {
-    "codigo_royal": "ROYMMK2020",
-    "nome": "AM ACC VDC HYPO SMALL DOG 100G NOVA FORMULA",
-    "imagem": null,
-    "saldos_por_filial": {
-      "São João da Boa Vista": 0,
-      "São José do Rio Preto": 0,
-      "Poços de Caldas": 0,
-      "Juiz de Fora": 0
-    },
-    "data_vencimento": "21/04/2027",
-    "eh_amostra": true
-  },
-  {
-    "codigo_royal": "ROYMMK2317",
-    "nome": "AM ACC VHN F GI FIB RES FE 60G",
-    "imagem": null,
-    "saldos_por_filial": {
-      "São João da Boa Vista": 0,
-      "São José do Rio Preto": 0,
-      "Poços de Caldas": 0,
-      "Juiz de Fora": 0
-    },
-    "data_vencimento": "06/03/2027",
-    "eh_amostra": true
-  },
-  {
-    "codigo_royal": "ROYMMK2431",
-    "nome": "AM ACC VDC C URINARY SD 100G",
-    "imagem": null,
-    "saldos_por_filial": {
-      "São João da Boa Vista": 0,
-      "São José do Rio Preto": 0,
-      "Poços de Caldas": 0,
-      "Juiz de Fora": 0
-    },
-    "data_vencimento": "26/03/2027",
-    "eh_amostra": true
-  },
-  {
-    "codigo_royal": "ROYMMK2650",
-    "nome": "AM ACC SHN MINI AD 100G",
-    "imagem": null,
-    "saldos_por_filial": {
-      "São João da Boa Vista": 0,
-      "São José do Rio Preto": 0,
-      "Poços de Caldas": 0,
-      "Juiz de Fora": 0
-    },
-    "data_vencimento": "16/06/2027",
-    "eh_amostra": true
-  },
-  {
-    "codigo_royal": "ROYMMK2713",
-    "nome": "AM ACC VDC GAST INT 100 G MOD3",
-    "imagem": null,
-    "saldos_por_filial": {
-      "São João da Boa Vista": 0,
-      "São José do Rio Preto": 0,
-      "Poços de Caldas": 0,
-      "Juiz de Fora": 0
-    },
-    "data_vencimento": "26/03/2027",
-    "eh_amostra": true
-  },
-  {
-    "codigo_royal": "ROYMMK2985",
-    "nome": "LAMINA TUTOR MODELO CAO ROYAL CANIN",
-    "imagem": null,
-    "saldos_por_filial": {
-      "São João da Boa Vista": 0,
-      "São José do Rio Preto": 0,
-      "Poços de Caldas": 0,
-      "Juiz de Fora": 0
-    }
-  },
-  {
-    "codigo_royal": "ROYMMK2986",
-    "nome": "LAMINA TUTOR MODELO GATO ROYAL CANIN",
-    "imagem": null,
-    "saldos_por_filial": {
-      "São João da Boa Vista": 0,
-      "São José do Rio Preto": 0,
-      "Poços de Caldas": 0,
-      "Juiz de Fora": 0
-    }
-  },
-  {
-    "codigo_royal": "ROYMMK2994",
-    "nome": "AM ACC VDF RENAL FELINE 60G EAN",
-    "imagem": null,
-    "saldos_por_filial": {
-      "São João da Boa Vista": 0,
-      "São José do Rio Preto": 0,
-      "Poços de Caldas": 0,
-      "Juiz de Fora": 0
-    },
-    "data_vencimento": "03/05/2027",
-    "eh_amostra": true
-  },
-  {
-    "codigo_royal": "ROYMMK2995",
-    "nome": "AM ACC VDC HYPOALLERGENIC 100 G MOD3",
-    "imagem": null,
-    "saldos_por_filial": {
-      "São João da Boa Vista": 0,
-      "São José do Rio Preto": 0,
-      "Poços de Caldas": 0,
-      "Juiz de Fora": 0
-    },
-    "data_vencimento": "24/04/2027",
-    "eh_amostra": true
-  },
-  {
-    "codigo_royal": "ROYMMK3029",
-    "nome": "AM ACC VDC GASTRO PUPPY 100 G",
-    "imagem": null,
-    "saldos_por_filial": {
-      "São João da Boa Vista": 0,
-      "São José do Rio Preto": 0,
-      "Poços de Caldas": 0,
-      "Juiz de Fora": 0
-    },
-    "data_vencimento": "12/06/2027",
-    "eh_amostra": true
-  },
-  {
-    "codigo_royal": "ROYMMK3030",
-    "nome": "AM ACC VDC GAST INT H FIB 100G",
-    "imagem": null,
-    "saldos_por_filial": {
-      "São João da Boa Vista": 0,
-      "São José do Rio Preto": 0,
-      "Poços de Caldas": 0,
-      "Juiz de Fora": 0
-    },
-    "data_vencimento": "04/07/2027",
-    "eh_amostra": true
   }
 ]
