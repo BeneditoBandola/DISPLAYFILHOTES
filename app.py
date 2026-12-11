@@ -891,7 +891,7 @@ def _resolver_imagem_por_codigo_royal(codigo_royal, nome_display=None):
 
     return None
 
-def _estrutura_padrao_item(nome, codigo_royal="", saldo_inicial=0, filial_inicial=None, imagem=None, data_vencimento="", grupo=""):
+def _estrutura_padrao_item(nome, codigo_royal="", saldo_inicial=0, filial_inicial=None, imagem=None, data_vencimento="", grupo="", forcar_amostra=False):
     saldos = {filial: 0 for filial in TODAS_FILIAIS}
     if filial_inicial in saldos:
         saldos[filial_inicial] = int(saldo_inicial)
@@ -908,7 +908,7 @@ def _estrutura_padrao_item(nome, codigo_royal="", saldo_inicial=0, filial_inicia
         "imagem": img_exata,
         "saldos_por_filial": saldos,
         "data_vencimento": venc_str,
-        "eh_amostra": _eh_amostra(nome_upper, venc_str)
+        "eh_amostra": _eh_amostra(nome_upper, venc_str, forcar_amostra=forcar_amostra)
     }
 
 def _normalizar_dados_json(dados):
@@ -1284,7 +1284,7 @@ def estornar_e_excluir_nota_fiscal(indice_na_lista, observacao_estorno=""):
         return True, f"NF {num_nf} apagada e estornada em {filial_nf}{detalhe}."
     return False, "A nota foi removida localmente, mas houve alerta ao gravar no GitHub."
 
-def upsert_display_json(codigo_royal, nome_display, filial, saldo, caminho_imagem=None, observacao="", data_vencimento=None, grupo=""):
+def upsert_display_json(codigo_royal, nome_display, filial, saldo, caminho_imagem=None, observacao="", data_vencimento=None, grupo="", forcar_amostra=False):
     dados = carregar_e_sincronizar_displays(forcar_github=True)
     nome_upper = nome_display.strip().upper()
     royal_upper = str(codigo_royal or "").strip().upper()
@@ -1292,7 +1292,7 @@ def upsert_display_json(codigo_royal, nome_display, filial, saldo, caminho_image
     data_hora_agora = agora_br().strftime("%d/%m/%Y %H:%M")
     dt_v = _parse_data_flexivel(data_vencimento)
     venc_str = _formatar_data_br(dt_v)
-    amostra_flag = _eh_amostra(nome_upper, venc_str)
+    amostra_flag = _eh_amostra(nome_upper, venc_str, forcar_amostra=forcar_amostra)
     grupo_norm = _normalizar_grupo(grupo, nome_item=nome_upper, cod_mestre=royal_upper)
 
     for item in dados:
@@ -1336,7 +1336,8 @@ def upsert_display_json(codigo_royal, nome_display, filial, saldo, caminho_image
         filial_inicial=filial,
         imagem=caminho_imagem,
         data_vencimento=venc_str,
-        grupo=grupo_norm
+        grupo=grupo_norm,
+        forcar_amostra=forcar_amostra
     )
     dados.append(novo_item)
     ok = salvar_displays_json(dados, f"Cadastra novo display {nome_upper}")
@@ -2561,26 +2562,46 @@ elif menu_ativo == "3. Estoque, Amostras e Cadastros":
             cod_mestre=royal_cad
         )
 
-        c3, c4, c5 = st.columns([1.8, 1, 1.2])
+        c3, c4 = st.columns([2, 1])
         with c3:
             filial_cadastro = st.selectbox("Filial:", TODAS_FILIAIS, key="filial_display_json")
         with c4:
             saldo_cadastro = st.number_input("Saldo:", min_value=0, step=1, value=0, key="saldo_display_json")
-        with c5:
-            tem_venc_cad = st.checkbox("Tem vencimento?", key="tem_venc_cad_json")
-            venc_cad = st.date_input("Data Vencimento:", value=agora_br().date(), format="DD/MM/YYYY", key="venc_cad_json") if tem_venc_cad else None
 
-        if _eh_amostra(novo_display_input, venc_cad):
-            _, st_v_cad = _status_vencimento(venc_cad)
-            st.caption(f"🧪 Classificado como **AMOSTRA** ({st_v_cad}) | Grupo: **{grupo_cad_final}**.")
+        nome_parece_amostra = str(novo_display_input or "").strip().upper().startswith(("AM", "AMOSTRA"))
+        marcar_como_amostra = st.checkbox(
+            "É amostra? (exige data de vencimento obrigatória)",
+            value=nome_parece_amostra,
+            key="chk_eh_amostra_cad"
+        )
+        exigir_venc = nome_parece_amostra or marcar_como_amostra
+
+        if exigir_venc:
+            venc_cad = st.date_input(
+                "Data de Vencimento (OBRIGATÓRIA para amostra):",
+                value=None,
+                format="DD/MM/YYYY",
+                key="venc_cad_obrigatoria"
+            )
+            if venc_cad:
+                _, st_v_cad = _status_vencimento(venc_cad)
+                st.caption(f"🧪 Amostra com vencimento em **{_formatar_data_br(venc_cad)}** ({st_v_cad}) | Grupo: **{grupo_cad_final}**.")
+            else:
+                alerta_aviso("⚠️ Amostras exigem Data de Vencimento para serem cadastradas.")
         else:
+            tem_venc_cad = st.checkbox("Informar data de vencimento?", key="tem_venc_cad_json")
+            venc_cad = st.date_input("Data Vencimento:", value=agora_br().date(), format="DD/MM/YYYY", key="venc_cad_json") if tem_venc_cad else None
             st.caption(f"🏷️ Grupo: **{grupo_cad_final}**.")
 
-        obs_cad = st.text_input("Observação (Opcional):", placeholder="Ex: Recebimento inicial", key="obs_cad_json")
+        obs_cad = st.text_input("Observação (Opcional):", placeholder="Ex: Recebimento inicial / Acerto manual", key="obs_cad_json")
         foto_cad = st.file_uploader("Upload de foto:", type=["png", "jpg", "jpeg"], key="foto_cad_json")
 
         if st.button("💾 Salvar no displays.json", use_container_width=True):
-            if novo_display_input.strip():
+            if not novo_display_input.strip():
+                st.warning("Digite o nome do material/display.")
+            elif exigir_venc and not venc_cad:
+                alerta_erro("❌ Não é permitido cadastrar amostra sem Data de Vencimento. Preencha a data para continuar.")
+            else:
                 royal_limpo = royal_cad.strip().upper()
                 caminho_foto = salvar_imagem_upload(foto_cad, royal_limpo, nome_display=novo_display_input)
                 status, ok_gh = upsert_display_json(
@@ -2591,13 +2612,12 @@ elif menu_ativo == "3. Estoque, Amostras e Cadastros":
                     caminho_imagem=caminho_foto,
                     observacao=obs_cad,
                     data_vencimento=venc_cad,
-                    grupo=grupo_cad_final
+                    grupo=grupo_cad_final,
+                    forcar_amostra=exigir_venc
                 )
                 sufixo_gh = " e sincronizado no GitHub!" if ok_gh and github_ativo() else "!"
                 st.session_state["msg_estoque_atualizado"] = f"✅ Display {'cadastrado' if status == 'criado' else 'atualizado'} em {filial_cadastro} com saldo {int(saldo_cadastro)}{sufixo_gh}"
                 st.rerun()
-            else:
-                st.warning("Digite o nome do material/display.")
 
     with aba_inc_lote:
         if not lista_displays:
@@ -2651,6 +2671,7 @@ elif menu_ativo == "3. Estoque, Amostras e Cadastros":
             royal_atual = item_atual.get("codigo_royal", "") if item_atual else ""
             venc_atual = item_atual.get("data_vencimento", "") if item_atual else ""
             grupo_atual = _normalizar_grupo(item_atual.get("grupo", "") if item_atual else "", nome_item=disp_existente, cod_mestre=royal_atual)
+            eh_amostra_est = _eh_amostra(disp_existente, venc_atual, bool(item_atual.get("eh_amostra", False)) if item_atual else False)
 
             filial_est = st.selectbox("Filial para atualizar:", TODAS_FILIAIS, key="filial_est_sel")
             saldo_atual_est = obter_saldo_display(dados_displays, disp_existente, filial_est)
@@ -2703,8 +2724,18 @@ elif menu_ativo == "3. Estoque, Amostras e Cadastros":
                 else:
                     st.caption(f"Sem foto encontrada para `{royal_para_busca or disp_existente}`.")
 
-            atualizar_venc_est = st.checkbox("Definir / atualizar data de vencimento?", value=bool(dt_v_atual), key=f"chk_venc_est_{_slug_arquivo(disp_existente)}")
-            novo_venc_est = st.date_input("Data de Vencimento:", value=dt_v_atual or agora_br().date(), format="DD/MM/YYYY", key=f"dt_venc_est_{_slug_arquivo(disp_existente)}") if atualizar_venc_est else None
+            if eh_amostra_est:
+                novo_venc_est = st.date_input(
+                    "Data de Vencimento (OBRIGATÓRIA para amostra):",
+                    value=dt_v_atual,
+                    format="DD/MM/YYYY",
+                    key=f"dt_venc_est_{_slug_arquivo(disp_existente)}"
+                )
+                if not novo_venc_est:
+                    alerta_aviso("⚠️ Esta amostra precisa de Data de Vencimento válida para ser salva.")
+            else:
+                atualizar_venc_est = st.checkbox("Definir / atualizar data de vencimento?", value=bool(dt_v_atual), key=f"chk_venc_est_{_slug_arquivo(disp_existente)}")
+                novo_venc_est = st.date_input("Data de Vencimento:", value=dt_v_atual or agora_br().date(), format="DD/MM/YYYY", key=f"dt_venc_est_{_slug_arquivo(disp_existente)}") if atualizar_venc_est else None
 
             foto_edit = st.file_uploader("Upload de foto:", type=["png", "jpg", "jpeg"], key=f"foto_est_edit_{_slug_arquivo(disp_existente)}")
             tipo_ajuste = st.radio("Como deseja atualizar o saldo?", ["Somar entrada (+)", "Definir saldo exato (=)"], horizontal=True, key="tipo_ajuste_est")
@@ -2724,6 +2755,8 @@ elif menu_ativo == "3. Estoque, Amostras e Cadastros":
             if st.button("🔄 Atualizar Estoque / Foto", use_container_width=True):
                 if not confirmar_ajuste:
                     st.warning("Marque a caixa de confirmação antes de salvar.")
+                elif eh_amostra_est and not novo_venc_est:
+                    alerta_erro("❌ Não é permitido salvar amostra sem Data de Vencimento. Informe a data acima.")
                 else:
                     nova_img = salvar_imagem_upload(foto_edit, royal_para_busca, nome_display=disp_existente) if foto_edit else None
                     ok_upd = atualizar_estoque_existente(
