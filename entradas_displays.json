@@ -557,5 +557,17 @@
     "diferenca": 1,
     "saldo_novo": 1,
     "observacao": "Grupo: Mars"
+  },
+  {
+    "data_hora": "11/12/2026 16:54",
+    "tipo_operacao": "Entrada em Lote (+)",
+    "codigo_royal": "",
+    "display": "FAIXA DE GONDOLA INSTITUCIONAL",
+    "grupo": "Royal",
+    "filial": "São José do Rio Preto",
+    "saldo_anterior": 0,
+    "diferenca": 1230,
+    "saldo_novo": 1230,
+    "observacao": ""
   }
 ]
