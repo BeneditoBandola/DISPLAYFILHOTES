@@ -545,5 +545,17 @@
     "diferenca": 10,
     "saldo_novo": 11,
     "observacao": "Grupo: Royal"
+  },
+  {
+    "data_hora": "11/12/2026 16:01",
+    "tipo_operacao": "Novo Cadastro",
+    "codigo_royal": "",
+    "display": "DISPLAY SIDEKICK",
+    "grupo": "Mars",
+    "filial": "São João da Boa Vista",
+    "saldo_anterior": 0,
+    "diferenca": 1,
+    "saldo_novo": 1,
+    "observacao": "Grupo: Mars"
   }
 ]
