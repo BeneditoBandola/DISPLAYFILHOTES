@@ -3,6 +3,7 @@ import pandas as pd
 from fpdf import FPDF
 from datetime import datetime, date
 from zoneinfo import ZoneInfo
+import xml.etree.ElementTree as ET
 import json
 import os
 import re
@@ -205,13 +206,156 @@ def _status_vencimento(data_vencimento):
     return dias, f"Restam {dias} dia(s)"
 
 
-# --- CONSULTA POR CHAVE DE NF-E (44 DÍGITOS) ---
+# --- LEITURA DE XML NF-E E CHAVE DE 44 DÍGITOS ---
+def _extrair_validade_de_texto(texto):
+    if not texto:
+        return ""
+    # Procura padrões como VAL: 10/10/2027, VENC 2027-10-10 ou DD/MM/AAAA após validade/venc
+    m_br = re.search(r"(?:VAL(?:IDADE)?|VENC(?:IMENTO)?|VALID)[^\d]{0,10}(\d{2}/\d{2}/\d{4})", str(texto), re.IGNORECASE)
+    if m_br:
+        return m_br.group(1)
+    m_iso = re.search(r"(?:VAL(?:IDADE)?|VENC(?:IMENTO)?|VALID)[^\d]{0,10}(\d{4}-\d{2}-\d{2})", str(texto), re.IGNORECASE)
+    if m_iso:
+        dt_p = _parse_data_flexivel(m_iso.group(1))
+        return _formatar_data_br(dt_p)
+    return ""
+
+def _interpretar_xml_nfe(conteudo_bytes):
+    try:
+        texto_xml = conteudo_bytes.decode("utf-8-sig", errors="replace")
+        raiz = ET.fromstring(texto_xml)
+    except Exception as e:
+        return None, f"Não foi possível ler o arquivo XML: {e}"
+
+    def _local_tag(el):
+        return el.tag.split("}")[-1] if "}" in el.tag else el.tag
+
+    def _buscar_texto(no_raiz, caminho_tags):
+        atual = no_raiz
+        for tag_alvo in caminho_tags:
+            encontrado = None
+            for filho in atual:
+                if _local_tag(filho) == tag_alvo:
+                    encontrado = filho
+                    break
+            if encontrado is None:
+                return ""
+            atual = encontrado
+        return (atual.text or "").strip()
+
+    def _buscar_primeiro_em_qualquer_nivel(no_raiz, tag_alvo):
+        for el in no_raiz.iter():
+            if _local_tag(el) == tag_alvo and (el.text or "").strip():
+                return (el.text or "").strip()
+        return ""
+
+    inf_nfe = None
+    for el in raiz.iter():
+        if _local_tag(el) == "infNFe":
+            inf_nfe = el
+            break
+
+    base_nfe = inf_nfe if inf_nfe is not None else raiz
+
+    numero_nf = _buscar_texto(base_nfe, ["ide", "nNF"]) or _buscar_primeiro_em_qualquer_nivel(base_nfe, "nNF")
+    numero_nf = numero_nf.lstrip("0") or numero_nf
+
+    dh_emi = (
+        _buscar_texto(base_nfe, ["ide", "dhEmi"])
+        or _buscar_texto(base_nfe, ["ide", "dEmi"])
+        or _buscar_primeiro_em_qualquer_nivel(base_nfe, "dhEmi")
+        or _buscar_primeiro_em_qualquer_nivel(base_nfe, "dEmi")
+    )
+    data_emissao_obj = None
+    if dh_emi:
+        m_data = re.search(r"(\d{4}-\d{2}-\d{2})", dh_emi)
+        if m_data:
+            data_emissao_obj = _parse_data_flexivel(m_data.group(1))
+        else:
+            data_emissao_obj = _parse_data_flexivel(dh_emi)
+
+    nome_emit = (
+        _buscar_texto(base_nfe, ["emit", "xFant"])
+        or _buscar_texto(base_nfe, ["emit", "xNome"])
+        or _buscar_primeiro_em_qualquer_nivel(base_nfe, "xFant")
+        or _buscar_primeiro_em_qualquer_nivel(base_nfe, "xNome")
+    ).upper()
+
+    chave_44 = ""
+    if inf_nfe is not None:
+        id_attr = str(inf_nfe.attrib.get("Id", "") or "")
+        dig_id = re.sub(r"\D+", "", id_attr)
+        if len(dig_id) == 44:
+            chave_44 = dig_id
+    if not chave_44:
+        ch_prot = _buscar_primeiro_em_qualquer_nivel(raiz, "chNFe")
+        dig_prot = re.sub(r"\D+", "", ch_prot)
+        if len(dig_prot) == 44:
+            chave_44 = dig_prot
+
+    itens_extraidos = []
+    for det in base_nfe.iter():
+        if _local_tag(det) != "det":
+            continue
+        prod_el = None
+        inf_ad_prod = ""
+        for filho in det:
+            lt = _local_tag(filho)
+            if lt == "prod":
+                prod_el = filho
+            elif lt == "infAdProd":
+                inf_ad_prod = (filho.text or "").strip()
+
+        if prod_el is None:
+            continue
+
+        c_prod = _buscar_texto(prod_el, ["cProd"]).upper()
+        x_prod = _buscar_texto(prod_el, ["xProd"]).upper()
+        q_com_raw = _buscar_texto(prod_el, ["qCom"]) or _buscar_texto(prod_el, ["qTrib"]) or "1"
+
+        try:
+            qtd_num = max(1, int(round(float(q_com_raw.replace(",", ".")))))
+        except ValueError:
+            qtd_num = 1
+
+        d_val_rastro = ""
+        for sub_p in prod_el:
+            if _local_tag(sub_p) == "rastro":
+                d_val_rastro = _buscar_texto(sub_p, ["dVal"])
+                break
+
+        venc_txt = ""
+        if d_val_rastro:
+            dt_r = _parse_data_flexivel(d_val_rastro)
+            venc_txt = _formatar_data_br(dt_r)
+        if not venc_txt:
+            venc_txt = _extrair_validade_de_texto(f"{x_prod} {inf_ad_prod}")
+
+        if x_prod:
+            itens_extraidos.append({
+                "material_lote": x_prod,
+                "cod_mestre": c_prod,
+                "forn": nome_emit,
+                "qtd": qtd_num,
+                "data_vencimento": venc_txt
+            })
+
+    if not itens_extraidos and not numero_nf:
+        return None, "O XML não parece ser uma NF-e válida com itens."
+
+    return {
+        "numero_nota": numero_nf,
+        "data_emissao": data_emissao_obj,
+        "fornecedor": nome_emit,
+        "chave_nfe": chave_44,
+        "itens": itens_extraidos
+    }, "OK"
+
 def _interpretar_chave_nfe(chave_raw):
     somente_digitos = re.sub(r"\D+", "", str(chave_raw or ""))
     if len(somente_digitos) != 44:
         return None, "A chave de acesso da NF-e deve conter exatamente 44 dígitos numéricos."
 
-    uf_cod = somente_digitos[0:2]
     aamm = somente_digitos[2:6]
     cnpj = somente_digitos[6:20]
     modelo = somente_digitos[20:22]
@@ -241,47 +385,6 @@ def _interpretar_chave_nfe(chave_raw):
             resultado["data_sugerida"] = date(ano_i, mes_i, 1)
     except ValueError:
         pass
-
-    # Gancho opcional para API externa configurada em st.secrets
-    try:
-        api_url = str(st.secrets.get("NFE_API_URL", "") or "").strip()
-        api_token = str(st.secrets.get("NFE_API_TOKEN", "") or "").strip()
-    except Exception:
-        api_url, api_token = "", ""
-
-    if api_url:
-        try:
-            headers = {"Accept": "application/json"}
-            if api_token:
-                headers["Authorization"] = f"Bearer {api_token}"
-            resp = requests.get(
-                api_url,
-                params={"chave": somente_digitos},
-                headers=headers,
-                timeout=12
-            )
-            if resp.status_code == 200 and resp.headers.get("content-type", "").startswith("application/json"):
-                payload = resp.json()
-                if isinstance(payload, dict):
-                    if payload.get("numero_nota"):
-                        resultado["numero_nota"] = str(payload["numero_nota"]).strip()
-                    if payload.get("fornecedor"):
-                        resultado["fornecedor_sugerido"] = str(payload["fornecedor"]).strip().upper()
-                    dt_api = _parse_data_flexivel(payload.get("data_emissao") or payload.get("data"))
-                    if dt_api:
-                        resultado["data_sugerida"] = dt_api
-                    if isinstance(payload.get("itens"), list):
-                        for it in payload["itens"]:
-                            if isinstance(it, dict) and it.get("descricao"):
-                                resultado["itens_sugeridos"].append({
-                                    "material_lote": str(it.get("descricao", "")).strip().upper(),
-                                    "cod_mestre": str(it.get("codigo", "")).strip().upper(),
-                                    "forn": resultado["fornecedor_sugerido"],
-                                    "qtd": max(1, int(float(it.get("quantidade", 1) or 1))),
-                                    "data_vencimento": ""
-                                })
-        except Exception:
-            pass
 
     return resultado, "OK"
 
@@ -1664,11 +1767,38 @@ with st.expander("🧪 Status da Persistência (GitHub) e Leitura dos JSONs"):
 if "msg_estoque_atualizado" in st.session_state:
     alerta_sucesso(st.session_state.pop("msg_estoque_atualizado"))
 
-# --- ENTRADA DE NOTA FISCAL (NF) COM CHAVE DE 44 DÍGITOS ---
+# --- ENTRADA DE NOTA FISCAL (NF) COM IMPORTAÇÃO XML E CHAVE ---
 if "itens_nf_rascunho" not in st.session_state:
     st.session_state["itens_nf_rascunho"] = []
 
-with st.expander("🧾 Entrada de Nota Fiscal (NF) e Busca por Chave", expanded="manter_expander_nf" in st.session_state):
+with st.expander("🧾 Entrada de Nota Fiscal (NF) — Importar XML / Chave", expanded="manter_expander_nf" in st.session_state):
+    st.markdown("#### 📄 Importar XML da NF-e (Preenche Nota, Data, Fornecedor e Todos os Itens)")
+    xml_nf_upload = st.file_uploader("Selecione o arquivo XML da nota fiscal:", type=["xml"], key="nf_xml_upload")
+    if xml_nf_upload is not None:
+        assinatura_xml = f"{xml_nf_upload.name}_{xml_nf_upload.size}"
+        if st.session_state.get("ultimo_xml_processado") != assinatura_xml:
+            dados_xml, msg_xml = _interpretar_xml_nfe(xml_nf_upload.getvalue())
+            st.session_state["ultimo_xml_processado"] = assinatura_xml
+            if not dados_xml:
+                st.warning(msg_xml)
+            else:
+                if dados_xml["numero_nota"]:
+                    st.session_state["nf_numero_input"] = dados_xml["numero_nota"]
+                if dados_xml["data_emissao"]:
+                    st.session_state["nf_data_input"] = dados_xml["data_emissao"]
+                if dados_xml["fornecedor"]:
+                    st.session_state["nf_forn_input"] = dados_xml["fornecedor"]
+                if dados_xml["chave_nfe"]:
+                    st.session_state["nf_chave_input"] = dados_xml["chave_nfe"]
+                if dados_xml["itens"]:
+                    st.session_state["itens_nf_rascunho"] = dados_xml["itens"]
+                st.session_state["msg_estoque_atualizado"] = (
+                    f"📄 XML importado! NF {dados_xml['numero_nota'] or '-'} com "
+                    f"{len(dados_xml['itens'])} item(ns) carregado(s) na grade."
+                )
+                st.session_state["manter_expander_nf"] = True
+                st.rerun()
+
     st.markdown("#### 🔑 Preenchimento por Chave da NF-e (44 dígitos)")
     col_ch1, col_ch2 = st.columns([3, 1])
     with col_ch1:
@@ -1679,7 +1809,7 @@ with st.expander("🧾 Entrada de Nota Fiscal (NF) e Busca por Chave", expanded=
         )
     with col_ch2:
         st.markdown("<br>", unsafe_allow_html=True)
-        buscar_chave_clicado = st.button("🔍 Buscar Chave", use_container_width=True, key="btn_buscar_chave_nf")
+        buscar_chave_clicado = st.button("🔍 Ler Chave", use_container_width=True, key="btn_buscar_chave_nf")
 
     if buscar_chave_clicado:
         info_chave, msg_chave = _interpretar_chave_nfe(chave_nfe_input)
@@ -1691,18 +1821,11 @@ with st.expander("🧾 Entrada de Nota Fiscal (NF) e Busca por Chave", expanded=
                 st.session_state["nf_data_input"] = info_chave["data_sugerida"]
             if not str(st.session_state.get("nf_forn_input", "") or "").strip():
                 st.session_state["nf_forn_input"] = info_chave["fornecedor_sugerido"]
-            if info_chave["itens_sugeridos"]:
-                st.session_state["itens_nf_rascunho"] = info_chave["itens_sugeridos"]
-                st.session_state["msg_estoque_atualizado"] = (
-                    f"🔑 Chave decodificada e itens preenchidos! NF {info_chave['numero_nota']} "
-                    f"(Série {info_chave['serie']} | Competência {info_chave['competencia']})."
-                )
-            else:
-                st.session_state["msg_estoque_atualizado"] = (
-                    f"🔑 Dados extraídos da chave! NF: {info_chave['numero_nota']} | "
-                    f"Série: {info_chave['serie']} | Competência: {info_chave['competencia']} | "
-                    f"Emitente: {info_chave['cnpj_emitente']}. Complete os itens abaixo e finalize a nota."
-                )
+            st.session_state["msg_estoque_atualizado"] = (
+                f"🔑 Chave lida! NF: {info_chave['numero_nota']} | "
+                f"Série: {info_chave['serie']} | Competência: {info_chave['competencia']} | "
+                f"Emitente: {info_chave['cnpj_emitente']}. Se tiver o XML, importe acima; senão adicione os itens abaixo."
+            )
             st.session_state["manter_expander_nf"] = True
             st.rerun()
 
@@ -1789,7 +1912,7 @@ with st.expander("🧾 Entrada de Nota Fiscal (NF) e Busca por Chave", expanded=
 
     obs_nf_input = st.text_input("Observação da Nota (Opcional):", placeholder="Ex: Conferido na descarga", key="nf_obs_input")
 
-    if st.button("💾 FINALIZAR NOTA", use_container_width=True, key="btn_finalizar_nf"):
+    if st.button("💾 FINALIZAR NOTA (Reflete no Estoque e JSONs)", use_container_width=True, key="btn_finalizar_nf"):
         if not numero_nota_input.strip():
             st.warning("Informe o número ou identificação da Nota.")
         elif not rascunho:
