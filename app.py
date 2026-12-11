@@ -1544,6 +1544,195 @@ def carregar_saidas_json(forcar_github=False):
     return dados if isinstance(dados, list) else []
 
 
+# --- PDF CLÁSSICO DE DISTRIBUIÇÃO DE ESTOQUE POR FILIAL ---
+def _texto_latin1_seguro(texto):
+    limpo = unicodedata.normalize("NFKD", str(texto or ""))
+    sem_acento = "".join(ch for ch in limpo if not unicodedata.combining(ch))
+    return sem_acento.encode("latin-1", "replace").decode("latin-1")
+
+class EstoqueClassicoPDF(FPDF):
+    def __init__(self, subtitulo_filtro, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.subtitulo_filtro = subtitulo_filtro
+
+    def header(self):
+        self.set_font("Times", "B", 14)
+        self.set_text_color(30, 30, 30)
+        self.cell(0, 7, _texto_latin1_seguro("RELATORIO DE ESTOQUE POR FILIAL"), ln=1, align="C")
+
+        self.set_font("Times", "I", 9.5)
+        self.set_text_color(85, 85, 85)
+        self.cell(0, 5, _texto_latin1_seguro(self.subtitulo_filtro), ln=1, align="C")
+        self.ln(2)
+        self.set_draw_color(120, 120, 120)
+        self.line(self.l_margin, self.get_y(), self.w - self.r_margin, self.get_y())
+        self.ln(4)
+
+    def footer(self):
+        self.set_y(-12)
+        self.set_font("Times", "I", 8)
+        self.set_text_color(110, 110, 110)
+        self.cell(
+            0,
+            6,
+            _texto_latin1_seguro(f"Emissao de Recibos MPDV  |  Pagina {self.page_no()}/{{nb}}"),
+            align="C"
+        )
+
+def gerar_pdf_estoque_classico(dados_displays_fonte, filial_pdf, grupo_filtro, ocultar_zerados_filtro, modo_grade):
+    filiais_sel = TODAS_FILIAIS if filial_pdf == "Todas" else [filial_pdf]
+    subtitulo = (
+        f"Emitido em: {agora_br().strftime('%d/%m/%Y %H:%M')}  |  "
+        f"Filial: {filial_pdf}  |  Grupo: {grupo_filtro}  |  "
+        f"Zerados: {'Ocultos' if ocultar_zerados_filtro else 'Exibidos'}"
+    )
+
+    pdf = EstoqueClassicoPDF(subtitulo_filtro=subtitulo, orientation="L" if (modo_grade == "Grade Cruzada (Item x Filiais)" and len(filiais_sel) > 2) else "P", unit="mm", format="A4")
+    pdf.alias_nb_pages()
+    pdf.set_auto_page_break(auto=True, margin=16)
+    pdf.add_page()
+
+    largura_util = pdf.w - pdf.l_margin - pdf.r_margin
+    total_geral_un = 0
+    linhas_pdf = []
+
+    if modo_grade == "Grade Cruzada (Item x Filiais)":
+        for item in dados_displays_fonte:
+            grupo_i = _normalizar_grupo(item.get("grupo", ""), nome_item=item.get("nome", ""), cod_mestre=item.get("codigo_royal", ""))
+            if grupo_filtro != "Todos" and grupo_i != grupo_filtro:
+                continue
+            saldos = item.get("saldos_por_filial", {})
+            vals_fl = {fl: int(saldos.get(fl, 0)) for fl in filiais_sel}
+            soma_fl = sum(vals_fl.values())
+            if ocultar_zerados_filtro and soma_fl == 0:
+                continue
+            total_geral_un += soma_fl
+            linhas_pdf.append({
+                "grupo": grupo_i,
+                "item": item.get("nome", ""),
+                "venc": item.get("data_vencimento") or "-",
+                "vals": vals_fl,
+                "total": soma_fl
+            })
+
+        w_grupo = 22
+        w_total = 18
+        w_venc = 22
+        w_fl = max(24, min(36, int((largura_util - w_grupo - w_total - w_venc) * 0.42 / max(1, len(filiais_sel)))))
+        w_item = max(45, largura_util - w_grupo - w_venc - w_total - (w_fl * len(filiais_sel)))
+
+        pdf.set_font("Times", "B", 8.5)
+        pdf.set_fill_color(235, 235, 235)
+        pdf.set_text_color(20, 20, 20)
+        pdf.set_draw_color(150, 150, 150)
+
+        pdf.cell(w_grupo, 7, "Grupo", border=1, fill=True, align="C")
+        pdf.cell(w_item, 7, "Material / Display / Amostra", border=1, fill=True)
+        pdf.cell(w_venc, 7, "Venc.", border=1, fill=True, align="C")
+        for fl in filiais_sel:
+            abrev_fl = fl if len(fl) <= 14 else fl[:12] + "."
+            pdf.cell(w_fl, 7, _texto_latin1_seguro(abrev_fl), border=1, fill=True, align="C")
+        pdf.cell(w_total, 7, "Total", border=1, fill=True, align="C")
+        pdf.ln()
+
+        pdf.set_font("Times", "", 8)
+        for idx_l, ln_p in enumerate(linhas_pdf):
+            if idx_l % 2 == 1:
+                pdf.set_fill_color(250, 250, 250)
+                fill_row = True
+            else:
+                fill_row = False
+
+            nome_curto = _texto_latin1_seguro(ln_p["item"])
+            max_chars = max(18, int(w_item / 1.9))
+            if len(nome_curto) > max_chars:
+                nome_curto = nome_curto[:max_chars - 3] + "..."
+
+            pdf.cell(w_grupo, 6.5, _texto_latin1_seguro(ln_p["grupo"])[:10], border=1, fill=fill_row, align="C")
+            pdf.cell(w_item, 6.5, nome_curto, border=1, fill=fill_row)
+            pdf.cell(w_venc, 6.5, _texto_latin1_seguro(ln_p["venc"]), border=1, fill=fill_row, align="C")
+            for fl in filiais_sel:
+                pdf.cell(w_fl, 6.5, str(ln_p["vals"].get(fl, 0)), border=1, fill=fill_row, align="C")
+            pdf.set_font("Times", "B", 8)
+            pdf.cell(w_total, 6.5, str(ln_p["total"]), border=1, fill=fill_row, align="C")
+            pdf.set_font("Times", "", 8)
+            pdf.ln()
+    else:
+        for item in dados_displays_fonte:
+            grupo_i = _normalizar_grupo(item.get("grupo", ""), nome_item=item.get("nome", ""), cod_mestre=item.get("codigo_royal", ""))
+            if grupo_filtro != "Todos" and grupo_i != grupo_filtro:
+                continue
+            saldos = item.get("saldos_por_filial", {})
+            venc_i = item.get("data_vencimento") or "-"
+            for fl in filiais_sel:
+                s_val = int(saldos.get(fl, 0))
+                if ocultar_zerados_filtro and s_val == 0:
+                    continue
+                total_geral_un += s_val
+                linhas_pdf.append({
+                    "filial": fl,
+                    "grupo": grupo_i,
+                    "item": item.get("nome", ""),
+                    "venc": venc_i,
+                    "saldo": s_val
+                })
+
+        w_fl = 38
+        w_grp = 20
+        w_venc = 22
+        w_qtd = 18
+        w_item = max(45, largura_util - w_fl - w_grp - w_venc - w_qtd)
+
+        pdf.set_font("Times", "B", 8.5)
+        pdf.set_fill_color(235, 235, 235)
+        pdf.set_text_color(20, 20, 20)
+        pdf.set_draw_color(150, 150, 150)
+
+        pdf.cell(w_fl, 7, "Filial", border=1, fill=True)
+        pdf.cell(w_grp, 7, "Grupo", border=1, fill=True, align="C")
+        pdf.cell(w_item, 7, "Material / Display / Amostra", border=1, fill=True)
+        pdf.cell(w_venc, 7, "Venc.", border=1, fill=True, align="C")
+        pdf.cell(w_qtd, 7, "Saldo", border=1, fill=True, align="C")
+        pdf.ln()
+
+        pdf.set_font("Times", "", 8)
+        for idx_l, ln_p in enumerate(linhas_pdf):
+            fill_row = (idx_l % 2 == 1)
+            if fill_row:
+                pdf.set_fill_color(250, 250, 250)
+
+            nome_curto = _texto_latin1_seguro(ln_p["item"])
+            max_chars = max(18, int(w_item / 1.9))
+            if len(nome_curto) > max_chars:
+                nome_curto = nome_curto[:max_chars - 3] + "..."
+
+            pdf.cell(w_fl, 6.5, _texto_latin1_seguro(ln_p["filial"])[:18], border=1, fill=fill_row)
+            pdf.cell(w_grp, 6.5, _texto_latin1_seguro(ln_p["grupo"])[:9], border=1, fill=fill_row, align="C")
+            pdf.cell(w_item, 6.5, nome_curto, border=1, fill=fill_row)
+            pdf.cell(w_venc, 6.5, _texto_latin1_seguro(ln_p["venc"]), border=1, fill=fill_row, align="C")
+            pdf.set_font("Times", "B", 8)
+            pdf.cell(w_qtd, 6.5, str(ln_p["saldo"]), border=1, fill=fill_row, align="C")
+            pdf.set_font("Times", "", 8)
+            pdf.ln()
+
+    if not linhas_pdf:
+        pdf.ln(6)
+        pdf.set_font("Times", "I", 10)
+        pdf.cell(0, 8, _texto_latin1_seguro("Nenhum item encontrado para os filtros selecionados."), ln=1, align="C")
+    else:
+        pdf.ln(3)
+        pdf.set_font("Times", "B", 9.5)
+        pdf.set_fill_color(242, 242, 242)
+        pdf.cell(largura_util, 7.5, _texto_latin1_seguro(f"Total Geral do Relatorio: {total_geral_un} unidade(s)  |  Linhas: {len(linhas_pdf)}"), border=1, ln=1, align="R", fill=True)
+
+    saida_pdf = pdf.output(dest="S")
+    if isinstance(saida_pdf, bytes):
+        return saida_pdf
+    if isinstance(saida_pdf, bytearray):
+        return bytes(saida_pdf)
+    return saida_pdf.encode("latin-1", "replace")
+
+
 # --- HELPERS DE FILTRO POR DATA E EXPORTAÇÃO ---
 def _filtrar_dataframe_por_periodo(df, data_ini, data_fim, coluna_data="data_hora"):
     if df.empty or coluna_data not in df.columns:
@@ -2549,6 +2738,40 @@ elif menu_ativo == "3. Estoque, Amostras e Cadastros":
             st.dataframe(df_est_visao, use_container_width=True, hide_index=True)
             _renderizar_botoes_exportacao(df_est_visao, f"estoque_atual_{_slug_arquivo(filial_visao)}", "exp_est_visao")
 
+    with st.expander("🖨️ Baixar PDF Clássico (Pode Retirar por Filial)"):
+        col_pdf_f1, col_pdf_f2 = st.columns([2, 1])
+        with col_pdf_f1:
+            idx_fl_pdf_padrao = (["Todas"] + TODAS_FILIAIS).index(filial_visao) if filial_visao in (["Todas"] + TODAS_FILIAIS) else 0
+            filial_pdf_sel = st.selectbox(
+                "Filial do PDF (escolha uma filial ou Todas):",
+                ["Todas"] + TODAS_FILIAIS,
+                index=idx_fl_pdf_padrao,
+                key="pdf_estoque_filial_sel"
+            )
+        with col_pdf_f2:
+            st.markdown("<br>", unsafe_allow_html=True)
+            preparar_pdf_est_btn = st.button("📄 Gerar PDF Clássico", use_container_width=True, key="btn_gerar_pdf_est_classico")
+
+        if preparar_pdf_est_btn:
+            st.session_state["pdf_estoque_classico_bytes"] = gerar_pdf_estoque_classico(
+                dados_displays_fonte=dados_displays,
+                filial_pdf=filial_pdf_sel,
+                grupo_filtro=grupo_visao,
+                ocultar_zerados_filtro=ocultar_zerados,
+                modo_grade=modo_grade_est
+            )
+            st.session_state["pdf_estoque_classico_nome"] = f"Estoque_{_slug_arquivo(filial_pdf_sel)}_{agora_br().strftime('%Y%m%d_%H%M')}.pdf"
+
+        if "pdf_estoque_classico_bytes" in st.session_state:
+            st.download_button(
+                label="📥 Baixar PDF Pronto",
+                data=st.session_state["pdf_estoque_classico_bytes"],
+                file_name=st.session_state.get("pdf_estoque_classico_nome", "Estoque_Filial.pdf"),
+                mime="application/pdf",
+                use_container_width=True,
+                key="dl_pdf_estoque_classico"
+            )
+
     st.divider()
     st.markdown("### 🛠️ Gerenciar Itens, Saldos, Fotos e Presets")
     aba_cad, aba_inc_lote, aba_est, aba_del_disp, aba_preset = st.tabs([
@@ -3207,6 +3430,13 @@ elif menu_ativo == "5. Mapa (Estoque e Envios)":
         df_pontos = pd.DataFrame(pontos_mapa)
         st.caption(f"Pontos plotados: **{len(df_pontos)}**  |  Total de unidades representadas: **{int(df_pontos['Quantidade'].sum())}**")
 
+        estilo_mapa_base = st.radio(
+            "Estilo do mapa:",
+            ["Mapa Claro (Estilo Google/Rua)", "Mapa Escuro"],
+            horizontal=True,
+            key="mapa_estilo_base_sel"
+        )
+
         renderizou_folium = False
         try:
             import folium
@@ -3214,29 +3444,86 @@ elif menu_ativo == "5. Mapa (Estoque e Envios)":
 
             lat_media = float(df_pontos["lat"].mean())
             lon_media = float(df_pontos["lon"].mean())
-            m = folium.Map(location=[lat_media, lon_media], zoom_start=6, control_scale=True)
 
+            tiles_url = (
+                "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+                if estilo_mapa_base.startswith("Mapa Claro")
+                else "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
+            )
+            tiles_attr = (
+                "&copy; OpenStreetMap contributors"
+                if estilo_mapa_base.startswith("Mapa Claro")
+                else "Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ"
+            )
+
+            m = folium.Map(location=[lat_media, lon_media], zoom_start=7, tiles=tiles_url, attr=tiles_attr, control_scale=True)
+
+            bounds = []
             for _, pt in df_pontos.iterrows():
-                cor_pin = "purple" if pt["Camada"] == "Estoque Filial" else "orange"
+                lat_p = float(pt["lat"])
+                lon_p = float(pt["lon"])
+                bounds.append([lat_p, lon_p])
+
+                is_filial = pt["Camada"] == "Estoque Filial"
+                cor_pin = "#7B1FA2" if is_filial else "#D32F2F"
+                borda_pin = "#FFFFFF"
+                qtd_txt = int(pt["Quantidade"])
+
                 popup_html = (
-                    f"<b>{pt['Camada']}</b><br>"
+                    f"<div style='font-family: Arial, sans-serif; font-size: 12px; min-width: 180px;'>"
+                    f"<div style='font-weight: bold; color: {cor_pin}; margin-bottom: 4px;'>{pt['Camada']}</div>"
                     f"<b>Local:</b> {pt['Local']}<br>"
                     f"<b>Item:</b> {pt['Item']}<br>"
-                    f"<b>Quantidade:</b> {pt['Quantidade']}<br>"
-                    f"<i>({pt['Precisão']})</i>"
+                    f"<b>Quantidade:</b> <b>{qtd_txt}</b><br>"
+                    f"<span style='color:#666;'>({pt['Precisão']})</span>"
+                    f"</div>"
                 )
-                folium.CircleMarker(
-                    location=[float(pt["lat"]), float(pt["lon"])],
-                    radius=8,
-                    color=cor_pin,
-                    fill=True,
-                    fill_color=cor_pin,
-                    fill_opacity=0.8,
-                    popup=folium.Popup(popup_html, max_width=280),
-                    tooltip=f"{pt['Local']} | {pt['Item']} ({pt['Quantidade']})"
+
+                pin_html = f"""
+                <div style="
+                    position: relative;
+                    display: flex;
+                    flex-direction: column;
+                    align-items: center;
+                    transform: translate(-50%, -100%);
+                ">
+                    <div style="
+                        background-color: {cor_pin};
+                        color: #FFFFFF;
+                        border: 2px solid {borda_pin};
+                        border-radius: 14px;
+                        padding: 3px 8px;
+                        font-size: 11px;
+                        font-weight: 800;
+                        font-family: Arial, sans-serif;
+                        box-shadow: 0 3px 8px rgba(0,0,0,0.45);
+                        white-space: nowrap;
+                    ">
+                        {qtd_txt} un.
+                    </div>
+                    <div style="
+                        width: 0;
+                        height: 0;
+                        border-left: 7px solid transparent;
+                        border-right: 7px solid transparent;
+                        border-top: 10px solid {cor_pin};
+                        margin-top: -1px;
+                        filter: drop-shadow(0 2px 2px rgba(0,0,0,0.35));
+                    "></div>
+                </div>
+                """
+
+                folium.Marker(
+                    location=[lat_p, lon_p],
+                    icon=folium.DivIcon(html=pin_html, icon_size=(0, 0), icon_anchor=(0, 0)),
+                    popup=folium.Popup(popup_html, max_width=300),
+                    tooltip=f"{pt['Camada']} | {pt['Local']} | {pt['Item']} ({qtd_txt} un.)"
                 ).add_to(m)
 
-            components.html(m._repr_html_(), height=440)
+            if len(bounds) > 1:
+                m.fit_bounds(bounds, padding=(30, 30))
+
+            components.html(m._repr_html_(), height=480)
             renderizou_folium = True
         except Exception:
             renderizou_folium = False
