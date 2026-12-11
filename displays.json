@@ -31,5 +31,16 @@
       "Poços de Caldas": 0,
       "Juiz de Fora": 3
     }
+  },
+  {
+    "codigo_royal": "",
+    "nome": "FAIXA DE GONDOLA INSTITUCIONAL",
+    "imagem": "./FAIXADEGONDOLAINSTITUCIONAL.jpeg",
+    "saldos_por_filial": {
+      "São João da Boa Vista": 4000,
+      "São José do Rio Preto": 0,
+      "Poços de Caldas": 0,
+      "Juiz de Fora": 0
+    }
   }
 ]
