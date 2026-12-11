@@ -149,7 +149,11 @@ CODIGOS_ROYAL_PADRAO = {
 }
 
 
-# --- PERSISTÊNCIA SEGURA VIA API DO GITHUB + DISCO LOCAL ---
+# --- PERSISTÊNCIA SEGURA VIA API DO GITHUB + DISCO LOCAL (COM CACHE RÁPIDO) ---
+@st.cache_resource
+def _get_http_session():
+    return requests.Session()
+
 def _github_config():
     try:
         token = str(st.secrets.get("GITHUB_TOKEN", "") or "").strip()
@@ -187,10 +191,11 @@ def _enviar_bytes_github(caminho_repo, conteudo_bytes, mensagem_commit):
     caminho_api = caminho_repo.replace("\\", "/").lstrip("./")
     url = f"https://api.github.com/repos/{repo}/contents/{caminho_api}"
     headers = _github_headers(token)
+    session = _get_http_session()
 
     try:
         sha_atual = None
-        get_resp = requests.get(url, headers=headers, params={"ref": branch}, timeout=12)
+        get_resp = session.get(url, headers=headers, params={"ref": branch}, timeout=12)
         if get_resp.status_code == 200:
             sha_atual = get_resp.json().get("sha")
         elif get_resp.status_code not in (200, 404):
@@ -204,14 +209,14 @@ def _enviar_bytes_github(caminho_repo, conteudo_bytes, mensagem_commit):
         if sha_atual:
             payload["sha"] = sha_atual
 
-        put_resp = requests.put(url, headers=headers, json=payload, timeout=15)
+        put_resp = session.put(url, headers=headers, json=payload, timeout=15)
         if put_resp.status_code in (200, 201):
             return True, "OK"
         return False, f"Erro HTTP {put_resp.status_code} ao gravar {caminho_api}: {put_resp.text[:180]}"
     except Exception as e:
         return False, f"Falha de rede ao gravar {caminho_api} no GitHub: {e}"
 
-def _ler_bytes_github(caminho_repo):
+def _ler_bytes_github_direto(caminho_repo):
     token, repo, branch = _github_config()
     if not token or not repo:
         return None, "não_configurado"
@@ -219,15 +224,16 @@ def _ler_bytes_github(caminho_repo):
     caminho_api = caminho_repo.replace("\\", "/").lstrip("./")
     url = f"https://api.github.com/repos/{repo}/contents/{caminho_api}"
     headers = _github_headers(token)
+    session = _get_http_session()
 
     try:
-        resp = requests.get(url, headers=headers, params={"ref": branch}, timeout=12)
+        resp = session.get(url, headers=headers, params={"ref": branch}, timeout=12)
         if resp.status_code == 200:
             data = resp.json()
             if "content" in data and data["content"]:
                 return base64.b64decode(data["content"]), "ok"
             if data.get("download_url"):
-                raw_resp = requests.get(data["download_url"], headers=headers, timeout=12)
+                raw_resp = session.get(data["download_url"], headers=headers, timeout=12)
                 if raw_resp.status_code == 200:
                     return raw_resp.content, "ok"
         elif resp.status_code == 404:
@@ -236,15 +242,31 @@ def _ler_bytes_github(caminho_repo):
     except Exception as e:
         return None, f"erro_{e}"
 
-def carregar_json_persistente(caminho_arquivo, padrao):
-    conteudo_bytes, status = _ler_bytes_github(caminho_arquivo)
+@st.cache_data(ttl=120, show_spinner=False)
+def _ler_json_github_cacheado(caminho_arquivo, repo, branch):
+    conteudo_bytes, status = _ler_bytes_github_direto(caminho_arquivo)
     if status == "ok" and conteudo_bytes is not None:
         try:
             dados = json.loads(conteudo_bytes.decode("utf-8"))
             _escrever_bytes_atomico(caminho_arquivo, conteudo_bytes)
-            return dados
+            return dados, "ok"
         except Exception:
-            pass
+            return None, "json_invalido"
+    return None, status
+
+def _limpar_caches_github():
+    _ler_json_github_cacheado.clear()
+    _baixar_imagem_github_se_faltar.clear()
+
+def carregar_json_persistente(caminho_arquivo, padrao, forcar_github=False):
+    if forcar_github:
+        _ler_json_github_cacheado.clear()
+
+    if github_ativo():
+        _, repo, branch = _github_config()
+        dados_gh, status = _ler_json_github_cacheado(caminho_arquivo, repo, branch)
+        if status == "ok" and dados_gh is not None:
+            return dados_gh
 
     if os.path.exists(caminho_arquivo):
         try:
@@ -259,6 +281,7 @@ def salvar_json_persistente(caminho_arquivo, dados, mensagem_commit):
     texto_json = json.dumps(dados, ensure_ascii=False, indent=2)
     conteudo_bytes = texto_json.encode("utf-8")
     _escrever_bytes_atomico(caminho_arquivo, conteudo_bytes)
+    _ler_json_github_cacheado.clear()
 
     if github_ativo():
         ok, detalhe = _enviar_bytes_github(caminho_arquivo, conteudo_bytes, mensagem_commit)
@@ -285,7 +308,8 @@ def _normalizar_nome_comparacao(texto):
     sem_acentos = "".join(ch for ch in sem_acentos if not unicodedata.combining(ch))
     return re.sub(r"[^A-Za-z0-9]+", "", sem_acentos).upper()
 
-def _baixar_imagem_github_se_faltar(nome_base):
+@st.cache_data(ttl=300, show_spinner=False)
+def _baixar_imagem_github_se_faltar(nome_base, repo, branch):
     if not github_ativo() or not nome_base:
         return None
     for pasta in ["", f"{PASTA_IMAGENS}/"]:
@@ -293,7 +317,7 @@ def _baixar_imagem_github_se_faltar(nome_base):
             caminho_repo = f"{pasta}{nome_base}{ext}"
             if os.path.exists(caminho_repo):
                 return caminho_repo
-            conteudo, status = _ler_bytes_github(caminho_repo)
+            conteudo, status = _ler_bytes_github_direto(caminho_repo)
             if status == "ok" and conteudo:
                 _escrever_bytes_atomico(caminho_repo, conteudo)
                 return caminho_repo
@@ -303,6 +327,7 @@ def _resolver_imagem_por_codigo_royal(codigo_royal, nome_display=None):
     codigo_limpo = str(codigo_royal or "").strip().upper()
     extensoes_validas = [".png", ".jpg", ".jpeg"]
     pastas_busca = [".", PASTA_IMAGENS]
+    _, repo, branch = _github_config()
 
     if codigo_limpo:
         for base in [codigo_limpo, os.path.join(PASTA_IMAGENS, codigo_limpo)]:
@@ -322,7 +347,7 @@ def _resolver_imagem_por_codigo_royal(codigo_royal, nome_display=None):
                         if ext.lower() in extensoes_validas and nome_sem_ext.upper() == codigo_limpo:
                             return caminho
 
-        img_gh = _baixar_imagem_github_se_faltar(codigo_limpo)
+        img_gh = _baixar_imagem_github_se_faltar(codigo_limpo, repo, branch)
         if img_gh:
             return img_gh
 
@@ -337,7 +362,7 @@ def _resolver_imagem_por_codigo_royal(codigo_royal, nome_display=None):
                         if ext.lower() in extensoes_validas and _normalizar_nome_comparacao(nome_sem_ext) == nome_norm:
                             return caminho
 
-        img_gh_nome = _baixar_imagem_github_se_faltar(nome_norm)
+        img_gh_nome = _baixar_imagem_github_se_faltar(nome_norm, repo, branch)
         if img_gh_nome:
             return img_gh_nome
 
@@ -409,6 +434,7 @@ def salvar_imagem_upload(uploaded_file, codigo_royal, nome_display=None):
     caminho = os.path.join(PASTA_IMAGENS, f"{base_nome}{ext}")
     conteudo_bytes = uploaded_file.getbuffer().tobytes()
     _escrever_bytes_atomico(caminho, conteudo_bytes)
+    _baixar_imagem_github_se_faltar.clear()
 
     if github_ativo():
         ok, detalhe = _enviar_bytes_github(
@@ -421,8 +447,8 @@ def salvar_imagem_upload(uploaded_file, codigo_royal, nome_display=None):
 
     return caminho
 
-def carregar_e_sincronizar_displays():
-    raw = carregar_json_persistente(ARQUIVO_JSON_DISPLAYS, None)
+def carregar_e_sincronizar_displays(forcar_github=False):
+    raw = carregar_json_persistente(ARQUIVO_JSON_DISPLAYS, None, forcar_github=forcar_github)
     arquivo_ja_existia = raw is not None
     dados = _normalizar_dados_json(raw if raw is not None else [])
 
@@ -451,7 +477,7 @@ def carregar_e_sincronizar_displays():
     return dados
 
 def upsert_display_json(codigo_royal, nome_display, filial, saldo, caminho_imagem=None):
-    dados = carregar_e_sincronizar_displays()
+    dados = carregar_e_sincronizar_displays(forcar_github=True)
     nome_upper = nome_display.strip().upper()
     royal_upper = str(codigo_royal or "").strip().upper()
     saldo_int = int(saldo)
@@ -476,7 +502,7 @@ def upsert_display_json(codigo_royal, nome_display, filial, saldo, caminho_image
     return "criado", ok
 
 def atualizar_estoque_existente(nome_display, filial, novo_saldo=None, acrescimo=None, novo_codigo_royal=None, caminho_imagem=None):
-    dados = carregar_e_sincronizar_displays()
+    dados = carregar_e_sincronizar_displays(forcar_github=True)
     for item in dados:
         if item["nome"] == nome_display:
             if novo_codigo_royal is not None and novo_codigo_royal.strip():
@@ -491,7 +517,7 @@ def atualizar_estoque_existente(nome_display, filial, novo_saldo=None, acrescimo
     return False
 
 def atualizar_saldos_multiplas_filiais(nome_display, valores_por_filial, modo="somar"):
-    dados = carregar_e_sincronizar_displays()
+    dados = carregar_e_sincronizar_displays(forcar_github=True)
     alteracoes = []
     for item in dados:
         if item["nome"] == nome_display:
@@ -523,8 +549,8 @@ def _parse_valor_opcional_enter(texto_val):
     return None
 
 def processar_envio_real_em_lote(itens_solicitados, filial_selecionada, data_hora, id_recibo, codigo_cliente, nome_cliente, observacao):
-    dados = carregar_e_sincronizar_displays()
-    saidas = carregar_saidas_json()
+    dados = carregar_e_sincronizar_displays(forcar_github=True)
+    saidas = carregar_saidas_json(forcar_github=True)
     resumo_saldos = []
 
     for it in itens_solicitados:
@@ -572,8 +598,8 @@ def obter_saldo_display(dados_displays, nome_display, filial):
         return int(item.get("saldos_por_filial", {}).get(filial, 0))
     return 0
 
-def carregar_saidas_json():
-    dados = carregar_json_persistente(ARQUIVO_JSON_SAIDAS, None)
+def carregar_saidas_json(forcar_github=False):
+    dados = carregar_json_persistente(ARQUIVO_JSON_SAIDAS, None, forcar_github=forcar_github)
     if dados is None:
         salvar_json_persistente(ARQUIVO_JSON_SAIDAS, [], "Inicializa saidas_displays.json")
         return []
@@ -604,8 +630,8 @@ def presets_padrao():
         }
     ]
 
-def carregar_presets_json():
-    dados = carregar_json_persistente(ARQUIVO_JSON_PRESETS, None)
+def carregar_presets_json(forcar_github=False):
+    dados = carregar_json_persistente(ARQUIVO_JSON_PRESETS, None, forcar_github=forcar_github)
     if dados is None:
         padrao = presets_padrao()
         salvar_presets_json(padrao, "Inicializa presets_email.json")
@@ -621,7 +647,7 @@ def salvar_presets_json(presets, mensagem_commit="Atualiza presets_email.json"):
     return salvar_json_persistente(ARQUIVO_JSON_PRESETS, presets, mensagem_commit)
 
 def upsert_preset_json(titulo, texto):
-    presets = carregar_presets_json()
+    presets = carregar_presets_json(forcar_github=True)
     titulo_limpo = titulo.strip()
     for p in presets:
         if p["titulo"].lower() == titulo_limpo.lower():
@@ -955,9 +981,15 @@ except FileNotFoundError:
 # --- DIAGNÓSTICO E TESTE RÁPIDO DE PERSISTÊNCIA ---
 with st.expander("🧪 Status da Persistência (GitHub) e Leitura dos JSONs"):
     token_gh, repo_gh, branch_gh = _github_config()
-    st.write("**Sincronização GitHub ativa?**", "✅ Sim" if github_ativo() else "❌ Não")
-    if github_ativo():
-        st.write("**Repositório:**", repo_gh, "| **Branch de dados:**", branch_gh)
+    col_st1, col_st2 = st.columns([3, 1])
+    with col_st1:
+        st.write("**Sincronização GitHub ativa?**", "✅ Sim" if github_ativo() else "❌ Não")
+        if github_ativo():
+            st.write("**Repositório:**", repo_gh, "| **Branch de dados:**", branch_gh)
+    with col_st2:
+        if st.button("🔄 Sincronizar Agora", use_container_width=True, key="btn_forcar_sync_gh"):
+            _limpar_caches_github()
+            st.rerun()
 
     aba_t_saidas, aba_t_disp, aba_t_preset = st.tabs(["📤 Saídas (JSON)", "📦 Displays (JSON)", "✉️ Presets (JSON)"])
 
