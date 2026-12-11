@@ -2,7 +2,7 @@
   {
     "codigo_royal": "ROYMMK2952",
     "nome": "DISPLAY MINI CLIENTES - FILHOTES",
-    "grupo": "Geral",
+    "grupo": "GERAL",
     "imagem": null,
     "saldos_por_filial": {
       "São João da Boa Vista": 24,
@@ -14,7 +14,7 @@
   {
     "codigo_royal": "",
     "nome": "DISPLAY SLIM WET",
-    "grupo": "Geral",
+    "grupo": "GERAL",
     "imagem": null,
     "saldos_por_filial": {
       "São João da Boa Vista": 4,
@@ -26,7 +26,7 @@
   {
     "codigo_royal": "ROYMMK2982",
     "nome": "DISPLAY DE CHÃO FLEX 536 4B",
-    "grupo": "Geral",
+    "grupo": "GERAL",
     "imagem": "./DISPLAY DE CHAO FLEX 536 4B.jpg",
     "saldos_por_filial": {
       "São João da Boa Vista": 40,
@@ -38,10 +38,10 @@
   {
     "codigo_royal": "",
     "nome": "FAIXA DE GONDOLA INSTITUCIONAL",
-    "grupo": "Geral",
+    "grupo": "GERAL",
     "imagem": "./FAIXADEGONDOLAINSTITUCIONAL.jpeg",
     "saldos_por_filial": {
-      "São João da Boa Vista": 3980,
+      "São João da Boa Vista": 3970,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
@@ -53,7 +53,7 @@
     "grupo": "Royal",
     "imagem": "./PLACAAQUITEMROYALCANIN.jpeg",
     "saldos_por_filial": {
-      "São João da Boa Vista": 51,
+      "São João da Boa Vista": 50,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
@@ -62,10 +62,10 @@
   {
     "codigo_royal": "",
     "nome": "WOOBLER A MARCA MAIS RECOMENDADA PELOS MEDICOS VETERINARIOS DO BRASIL",
-    "grupo": "Geral",
+    "grupo": "GERAL",
     "imagem": "./WOOBLERAMARCAMAISRECOMENDADAPELOSMEDICOSVETERINARIOSDOBRASIL.jpeg",
     "saldos_por_filial": {
-      "São João da Boa Vista": 108,
+      "São João da Boa Vista": 106,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
@@ -74,7 +74,7 @@
   {
     "codigo_royal": "ROYMMK1032",
     "nome": "AC ACC VDF URINARY S/O 60G VALIDADE 01/02/2027",
-    "grupo": "Geral",
+    "grupo": "GERAL",
     "imagem": null,
     "saldos_por_filial": {
       "São João da Boa Vista": 47,
