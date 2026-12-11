@@ -140,6 +140,7 @@ MEUS_EMAILS = [
 ARQUIVO_JSON_DISPLAYS = "displays.json"
 ARQUIVO_JSON_SAIDAS = "saidas_displays.json"
 ARQUIVO_JSON_ENTRADAS = "entradas_displays.json"
+ARQUIVO_JSON_NOTAS = "notas_fiscais.json"
 ARQUIVO_JSON_PRESETS = "presets_email.json"
 ARQUIVO_TXT_LEGADO = "displays.txt"
 PASTA_IMAGENS = "imagens_displays"
@@ -154,6 +155,135 @@ CODIGOS_ROYAL_PADRAO = {
     "DISPLAY MINI CLIENTES - FILHOTES": "ROYMMK2952",
     "DISPLAY DE CHÃO FLEX 536 4B": "ROYMMK2982"
 }
+
+
+# --- REGRAS DE AMOSTRA E VENCIMENTO ---
+def _parse_data_flexivel(valor):
+    if valor is None or valor == "":
+        return None
+    if isinstance(valor, datetime):
+        return valor.date()
+    if isinstance(valor, date):
+        return valor
+    txt = str(valor).strip()
+    if not txt:
+        return None
+    for fmt in ("%d/%m/%Y", "%Y-%m-%d", "%d/%m/%Y %H:%M"):
+        try:
+            return datetime.strptime(txt[:len(fmt)] if " " in fmt else txt, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+def _formatar_data_br(dt_obj):
+    if not dt_obj:
+        return ""
+    return dt_obj.strftime("%d/%m/%Y")
+
+def _eh_amostra(nome_item="", data_vencimento=None, forcar_amostra=False):
+    if forcar_amostra:
+        return True
+    nome_limpo = str(nome_item or "").strip().upper()
+    if nome_limpo.startswith("AM"):
+        return True
+    return _parse_data_flexivel(data_vencimento) is not None
+
+def _status_vencimento(data_vencimento):
+    dt_v = _parse_data_flexivel(data_vencimento)
+    if not dt_v:
+        return None, "Sem data de vencimento"
+    hoje = agora_br().date()
+    dias = (dt_v - hoje).days
+    if dias < 0:
+        return dias, f"Vencida há {abs(dias)} dia(s)"
+    if dias == 0:
+        return 0, "Vence HOJE"
+    if dias <= 7:
+        return dias, f"Vence em {dias} dia(s) (URGENTE)"
+    if dias <= 15:
+        return dias, f"Vence em {dias} dia(s) (ATENÇÃO)"
+    return dias, f"Restam {dias} dia(s)"
+
+
+# --- CONSULTA POR CHAVE DE NF-E (44 DÍGITOS) ---
+def _interpretar_chave_nfe(chave_raw):
+    somente_digitos = re.sub(r"\D+", "", str(chave_raw or ""))
+    if len(somente_digitos) != 44:
+        return None, "A chave de acesso da NF-e deve conter exatamente 44 dígitos numéricos."
+
+    uf_cod = somente_digitos[0:2]
+    aamm = somente_digitos[2:6]
+    cnpj = somente_digitos[6:20]
+    modelo = somente_digitos[20:22]
+    serie = somente_digitos[22:25].lstrip("0") or "0"
+    numero_nf = somente_digitos[25:34].lstrip("0") or "0"
+
+    ano_full = f"20{aamm[0:2]}"
+    mes_str = aamm[2:4]
+    cnpj_fmt = f"{cnpj[0:2]}.{cnpj[2:5]}.{cnpj[5:8]}/{cnpj[8:12]}-{cnpj[12:14]}"
+
+    resultado = {
+        "chave": somente_digitos,
+        "numero_nota": numero_nf,
+        "serie": serie,
+        "modelo": modelo,
+        "cnpj_emitente": cnpj_fmt,
+        "competencia": f"{mes_str}/{ano_full}",
+        "data_sugerida": None,
+        "fornecedor_sugerido": f"CNPJ {cnpj_fmt}",
+        "itens_sugeridos": []
+    }
+
+    try:
+        ano_i = int(ano_full)
+        mes_i = int(mes_str)
+        if 1 <= mes_i <= 12:
+            resultado["data_sugerida"] = date(ano_i, mes_i, 1)
+    except ValueError:
+        pass
+
+    # Gancho opcional para API externa configurada em st.secrets
+    try:
+        api_url = str(st.secrets.get("NFE_API_URL", "") or "").strip()
+        api_token = str(st.secrets.get("NFE_API_TOKEN", "") or "").strip()
+    except Exception:
+        api_url, api_token = "", ""
+
+    if api_url:
+        try:
+            headers = {"Accept": "application/json"}
+            if api_token:
+                headers["Authorization"] = f"Bearer {api_token}"
+            resp = requests.get(
+                api_url,
+                params={"chave": somente_digitos},
+                headers=headers,
+                timeout=12
+            )
+            if resp.status_code == 200 and resp.headers.get("content-type", "").startswith("application/json"):
+                payload = resp.json()
+                if isinstance(payload, dict):
+                    if payload.get("numero_nota"):
+                        resultado["numero_nota"] = str(payload["numero_nota"]).strip()
+                    if payload.get("fornecedor"):
+                        resultado["fornecedor_sugerido"] = str(payload["fornecedor"]).strip().upper()
+                    dt_api = _parse_data_flexivel(payload.get("data_emissao") or payload.get("data"))
+                    if dt_api:
+                        resultado["data_sugerida"] = dt_api
+                    if isinstance(payload.get("itens"), list):
+                        for it in payload["itens"]:
+                            if isinstance(it, dict) and it.get("descricao"):
+                                resultado["itens_sugeridos"].append({
+                                    "material_lote": str(it.get("descricao", "")).strip().upper(),
+                                    "cod_mestre": str(it.get("codigo", "")).strip().upper(),
+                                    "forn": resultado["fornecedor_sugerido"],
+                                    "qtd": max(1, int(float(it.get("quantidade", 1) or 1))),
+                                    "data_vencimento": ""
+                                })
+        except Exception:
+            pass
+
+    return resultado, "OK"
 
 
 # --- PERSISTÊNCIA SEGURA VIA API DO GITHUB + DISCO LOCAL (COM CACHE E RETRY) ---
@@ -387,18 +517,22 @@ def _resolver_imagem_por_codigo_royal(codigo_royal, nome_display=None):
 
     return None
 
-def _estrutura_padrao_item(nome, codigo_royal="", saldo_inicial=0, filial_inicial=None, imagem=None):
+def _estrutura_padrao_item(nome, codigo_royal="", saldo_inicial=0, filial_inicial=None, imagem=None, data_vencimento=""):
     saldos = {filial: 0 for filial in TODAS_FILIAIS}
     if filial_inicial in saldos:
         saldos[filial_inicial] = int(saldo_inicial)
     nome_upper = nome.strip().upper()
     royal_upper = str(codigo_royal or CODIGOS_ROYAL_PADRAO.get(nome_upper, "")).strip().upper()
     img_exata = _resolver_imagem_por_codigo_royal(royal_upper, nome_display=nome_upper)
+    dt_v = _parse_data_flexivel(data_vencimento)
+    venc_str = _formatar_data_br(dt_v)
     return {
         "codigo_royal": royal_upper,
         "nome": nome_upper,
         "imagem": img_exata,
-        "saldos_por_filial": saldos
+        "saldos_por_filial": saldos,
+        "data_vencimento": venc_str,
+        "eh_amostra": _eh_amostra(nome_upper, venc_str)
     }
 
 def _normalizar_dados_json(dados):
@@ -422,12 +556,19 @@ def _normalizar_dados_json(dados):
                 except (ValueError, TypeError):
                     saldos[filial] = 0
             imagem = _resolver_imagem_por_codigo_royal(codigo_royal, nome_display=nome)
-            normalizados.append({
+            dt_v = _parse_data_flexivel(item.get("data_vencimento", ""))
+            venc_str = _formatar_data_br(dt_v)
+            normalizado = {
                 "codigo_royal": codigo_royal,
                 "nome": nome,
                 "imagem": imagem,
                 "saldos_por_filial": saldos
-            })
+            }
+            if venc_str:
+                normalizado["data_vencimento"] = venc_str
+            if _eh_amostra(nome, venc_str, bool(item.get("eh_amostra", False))):
+                normalizado["eh_amostra"] = True
+            normalizados.append(normalizado)
     return normalizados
 
 def salvar_displays_json(dados, mensagem_commit="Atualiza displays.json via Emissão Rápida"):
@@ -495,6 +636,37 @@ def carregar_e_sincronizar_displays(forcar_github=False):
 
     return dados
 
+def excluir_display_json(nome_display, observacao=""):
+    dados = carregar_e_sincronizar_displays(forcar_github=True)
+    nome_upper = str(nome_display or "").strip().upper()
+    item_removido = next((it for it in dados if it["nome"] == nome_upper), None)
+    if not item_removido:
+        return False, None
+
+    novos_dados = [it for it in dados if it["nome"] != nome_upper]
+    ok = salvar_displays_json(novos_dados, f"Exclui display/amostra: {nome_upper}")
+    if ok:
+        data_hora_agora = agora_br().strftime("%d/%m/%Y %H:%M")
+        saldos_rem = item_removido.get("saldos_por_filial", {})
+        registros_exc = []
+        for fl in TODAS_FILIAIS:
+            s_ant = int(saldos_rem.get(fl, 0))
+            if s_ant != 0 or fl == TODAS_FILIAIS[0]:
+                registros_exc.append({
+                    "data_hora": data_hora_agora,
+                    "tipo_operacao": "Exclusão de Item",
+                    "codigo_royal": item_removido.get("codigo_royal", ""),
+                    "display": nome_upper,
+                    "filial": fl,
+                    "saldo_anterior": s_ant,
+                    "diferenca": -s_ant,
+                    "saldo_novo": 0,
+                    "observacao": observacao.strip() or "Item excluído do cadastro"
+                })
+        if registros_exc:
+            registrar_movimentacoes_entrada_em_lote(registros_exc, f"Registra exclusão: {nome_upper}")
+    return ok, item_removido
+
 
 # --- HISTÓRICO DE ENTRADAS E AJUSTES DE ESTOQUE ---
 def carregar_entradas_json(forcar_github=False):
@@ -511,12 +683,136 @@ def registrar_movimentacoes_entrada_em_lote(lista_registros, mensagem_commit="Re
     entradas.extend(lista_registros)
     return salvar_json_persistente(ARQUIVO_JSON_ENTRADAS, entradas, mensagem_commit)
 
-def upsert_display_json(codigo_royal, nome_display, filial, saldo, caminho_imagem=None, observacao=""):
+
+# --- NOTAS FISCAIS DE ENTRADA (notas_fiscais.json) ---
+def carregar_notas_json(forcar_github=False):
+    dados = carregar_json_persistente(ARQUIVO_JSON_NOTAS, None, forcar_github=forcar_github)
+    if dados is None:
+        salvar_json_persistente(ARQUIVO_JSON_NOTAS, [], "Inicializa notas_fiscais.json")
+        return []
+    return dados if isinstance(dados, list) else []
+
+def finalizar_nota_fiscal_entrada(numero_nota, filial, data_nf_str, itens_nota, observacao="", chave_nfe=""):
+    dados = carregar_e_sincronizar_displays(forcar_github=True)
+    notas = carregar_notas_json(forcar_github=True)
+    data_hora_reg = agora_br().strftime("%d/%m/%Y %H:%M")
+    nota_limpa = str(numero_nota or "").strip().upper()
+    obs_limpa = str(observacao or "").strip()
+    chave_limpa = re.sub(r"\D+", "", str(chave_nfe or ""))
+
+    mapa_itens = {item["nome"]: item for item in dados}
+    registros_entrada = []
+    itens_normalizados = []
+    total_qtd_nota = 0
+
+    for row in itens_nota:
+        mat_nome = str(row.get("material_lote", "") or "").strip().upper()
+        cod_mestre = str(row.get("cod_mestre", "") or "").strip().upper()
+        forn = str(row.get("forn", "") or "").strip().upper()
+        qtd = int(row.get("qtd", 0))
+        dt_v_obj = _parse_data_flexivel(row.get("data_vencimento", ""))
+        venc_str = _formatar_data_br(dt_v_obj)
+        if not mat_nome or qtd <= 0:
+            continue
+
+        total_qtd_nota += qtd
+        item_nf_dict = {
+            "material_lote": mat_nome,
+            "cod_mestre": cod_mestre,
+            "forn": forn,
+            "qtd": qtd
+        }
+        if venc_str:
+            item_nf_dict["data_vencimento"] = venc_str
+        if _eh_amostra(mat_nome, venc_str):
+            item_nf_dict["eh_amostra"] = True
+        itens_normalizados.append(item_nf_dict)
+
+        if mat_nome in mapa_itens:
+            item_obj = mapa_itens[mat_nome]
+            if cod_mestre and not item_obj.get("codigo_royal"):
+                item_obj["codigo_royal"] = cod_mestre
+            item_obj["imagem"] = _resolver_imagem_por_codigo_royal(item_obj.get("codigo_royal", ""), nome_display=mat_nome)
+            saldo_ant = int(item_obj.get("saldos_por_filial", {}).get(filial, 0))
+            saldo_novo = saldo_ant + qtd
+            item_obj.setdefault("saldos_por_filial", {f: 0 for f in TODAS_FILIAIS})[filial] = saldo_novo
+            if venc_str:
+                item_obj["data_vencimento"] = venc_str
+            if _eh_amostra(mat_nome, venc_str, bool(item_obj.get("eh_amostra", False))):
+                item_obj["eh_amostra"] = True
+        else:
+            novo_item = _estrutura_padrao_item(
+                mat_nome,
+                codigo_royal=cod_mestre,
+                saldo_inicial=qtd,
+                filial_inicial=filial,
+                data_vencimento=venc_str
+            )
+            dados.append(novo_item)
+            mapa_itens[mat_nome] = novo_item
+            saldo_ant = 0
+            saldo_novo = qtd
+
+        partes_obs = [f"NF {nota_limpa}"]
+        if forn:
+            partes_obs.append(f"Forn: {forn}")
+        if venc_str:
+            partes_obs.append(f"Venc: {venc_str}")
+        if obs_limpa:
+            partes_obs.append(obs_limpa)
+
+        reg_ent = {
+            "data_hora": f"{data_nf_str} {agora_br().strftime('%H:%M')}",
+            "tipo_operacao": f"Entrada NF {nota_limpa}",
+            "codigo_royal": cod_mestre or mapa_itens[mat_nome].get("codigo_royal", ""),
+            "display": mat_nome,
+            "filial": filial,
+            "saldo_anterior": saldo_ant,
+            "diferenca": qtd,
+            "saldo_novo": saldo_novo,
+            "observacao": " | ".join(partes_obs)
+        }
+        if venc_str:
+            reg_ent["data_vencimento"] = venc_str
+        if _eh_amostra(mat_nome, venc_str):
+            reg_ent["eh_amostra"] = True
+        registros_entrada.append(reg_ent)
+
+    if not itens_normalizados:
+        return False, "Nenhum item válido para lançar na nota."
+
+    registro_nf = {
+        "data_hora_registro": data_hora_reg,
+        "data": data_nf_str,
+        "nota": nota_limpa,
+        "filial": filial,
+        "total_qtd": total_qtd_nota,
+        "qtd_itens": len(itens_normalizados),
+        "observacao": obs_limpa,
+        "itens": itens_normalizados
+    }
+    if chave_limpa:
+        registro_nf["chave_nfe"] = chave_limpa
+
+    notas.append(registro_nf)
+
+    ok_disp = salvar_displays_json(dados, f"Entrada NF {nota_limpa} - {filial}")
+    ok_entradas = registrar_movimentacoes_entrada_em_lote(registros_entrada, f"Registra itens NF {nota_limpa} ({filial})")
+    ok_notas = salvar_json_persistente(ARQUIVO_JSON_NOTAS, notas, f"Registra NF {nota_limpa} - {filial}")
+
+    if ok_disp and ok_entradas and ok_notas:
+        return True, f"NF {nota_limpa} salva em {filial} ({len(itens_normalizados)} item(ns), total {total_qtd_nota} un.)!"
+    return False, "A nota foi processada localmente, mas houve alerta ao gravar no GitHub."
+
+def upsert_display_json(codigo_royal, nome_display, filial, saldo, caminho_imagem=None, observacao="", data_vencimento=None):
     dados = carregar_e_sincronizar_displays(forcar_github=True)
     nome_upper = nome_display.strip().upper()
     royal_upper = str(codigo_royal or "").strip().upper()
     saldo_int = max(0, int(saldo))
     data_hora_agora = agora_br().strftime("%d/%m/%Y %H:%M")
+    dt_v = _parse_data_flexivel(data_vencimento)
+    venc_str = _formatar_data_br(dt_v)
+    amostra_flag = _eh_amostra(nome_upper, venc_str)
 
     for item in dados:
         if item["nome"] == nome_upper:
@@ -525,8 +821,14 @@ def upsert_display_json(codigo_royal, nome_display, filial, saldo, caminho_image
             item["imagem"] = _resolver_imagem_por_codigo_royal(item["codigo_royal"], nome_display=nome_upper)
             saldo_anterior = int(item["saldos_por_filial"].get(filial, 0))
             item["saldos_por_filial"][filial] = saldo_int
+            if venc_str:
+                item["data_vencimento"] = venc_str
+            if amostra_flag or item.get("eh_amostra"):
+                item["eh_amostra"] = True
+
             ok = salvar_displays_json(dados, f"Atualiza display {nome_upper} ({filial})")
             if ok:
+                obs_final = observacao.strip() + (f" | Venc: {venc_str}" if venc_str else "")
                 registrar_movimentacoes_entrada_em_lote([{
                     "data_hora": data_hora_agora,
                     "tipo_operacao": "Cadastro / Ajuste Exato (=)",
@@ -536,7 +838,7 @@ def upsert_display_json(codigo_royal, nome_display, filial, saldo, caminho_image
                     "saldo_anterior": saldo_anterior,
                     "diferenca": saldo_int - saldo_anterior,
                     "saldo_novo": saldo_int,
-                    "observacao": observacao.strip()
+                    "observacao": obs_final.strip(" |")
                 }], f"Registra ajuste cadastro {nome_upper} ({filial})")
             return "atualizado", ok
 
@@ -545,11 +847,13 @@ def upsert_display_json(codigo_royal, nome_display, filial, saldo, caminho_image
         codigo_royal=royal_upper,
         saldo_inicial=saldo_int,
         filial_inicial=filial,
-        imagem=caminho_imagem
+        imagem=caminho_imagem,
+        data_vencimento=venc_str
     )
     dados.append(novo_item)
     ok = salvar_displays_json(dados, f"Cadastra novo display {nome_upper}")
     if ok:
+        obs_final = observacao.strip() + (f" | Venc: {venc_str}" if venc_str else "")
         registrar_movimentacoes_entrada_em_lote([{
             "data_hora": data_hora_agora,
             "tipo_operacao": "Novo Cadastro",
@@ -559,13 +863,15 @@ def upsert_display_json(codigo_royal, nome_display, filial, saldo, caminho_image
             "saldo_anterior": 0,
             "diferenca": saldo_int,
             "saldo_novo": saldo_int,
-            "observacao": observacao.strip()
+            "observacao": obs_final.strip(" |")
         }], f"Registra novo cadastro {nome_upper}")
     return "criado", ok
 
-def atualizar_estoque_existente(nome_display, filial, novo_saldo=None, acrescimo=None, novo_codigo_royal=None, caminho_imagem=None, observacao="", tipo_operacao_label="Ajuste de Estoque"):
+def atualizar_estoque_existente(nome_display, filial, novo_saldo=None, acrescimo=None, novo_codigo_royal=None, caminho_imagem=None, observacao="", tipo_operacao_label="Ajuste de Estoque", data_vencimento=None):
     dados = carregar_e_sincronizar_displays(forcar_github=True)
     data_hora_agora = agora_br().strftime("%d/%m/%Y %H:%M")
+    dt_v = _parse_data_flexivel(data_vencimento)
+    venc_str = _formatar_data_br(dt_v)
 
     for item in dados:
         if item["nome"] == nome_display:
@@ -581,8 +887,14 @@ def atualizar_estoque_existente(nome_display, filial, novo_saldo=None, acrescimo
                 saldo_final = saldo_atual
 
             item["saldos_por_filial"][filial] = saldo_final
+            if venc_str:
+                item["data_vencimento"] = venc_str
+            if _eh_amostra(item.get("nome", ""), venc_str or item.get("data_vencimento", ""), bool(item.get("eh_amostra", False))):
+                item["eh_amostra"] = True
+
             ok = salvar_displays_json(dados, f"Ajuste de estoque: {nome_display} ({filial})")
             if ok:
+                obs_final = observacao.strip() + (f" | Venc: {venc_str}" if venc_str else "")
                 registrar_movimentacoes_entrada_em_lote([{
                     "data_hora": data_hora_agora,
                     "tipo_operacao": tipo_operacao_label,
@@ -592,7 +904,7 @@ def atualizar_estoque_existente(nome_display, filial, novo_saldo=None, acrescimo
                     "saldo_anterior": saldo_atual,
                     "diferenca": saldo_final - saldo_atual,
                     "saldo_novo": saldo_final,
-                    "observacao": observacao.strip()
+                    "observacao": obs_final.strip(" |")
                 }], f"Registra {tipo_operacao_label}: {nome_display} ({filial})")
             return ok
     return False
@@ -1060,7 +1372,7 @@ if not github_ativo():
 
 tela_atual = st.radio(
     "Tela:",
-    ["🚀 Emissão Rápida", "📊 Estoque, Entradas e Saídas"],
+    ["🚀 Emissão Rápida", "📊 Estoque, Amostras, NF e Saídas"],
     horizontal=True,
     key="tela_atual_radio"
 )
@@ -1071,10 +1383,36 @@ lista_displays = [item["nome"] for item in dados_displays]
 presets_email = carregar_presets_json()
 saidas_atuais = carregar_saidas_json()
 entradas_atuais = carregar_entradas_json()
+notas_atuais = carregar_notas_json()
 
-# --- TELA EXCLUSIVA: ESTOQUE, ENTRADAS E SAÍDAS POR FILIAL ---
-if tela_atual == "📊 Estoque, Entradas e Saídas":
-    st.subheader("📊 Estoque, Entradas e Saídas por Filial")
+# --- MONITOR DE AMOSTRAS E DIAS PARA VENCIMENTO ---
+amostras_monitoradas = []
+for item in dados_displays:
+    nome_i = item.get("nome", "")
+    venc_i = item.get("data_vencimento", "")
+    if _eh_amostra(nome_i, venc_i, bool(item.get("eh_amostra", False))):
+        dias_rest, status_txt = _status_vencimento(venc_i)
+        saldos_i = item.get("saldos_por_filial", {})
+        total_i = sum(int(v) for v in saldos_i.values())
+        amostras_monitoradas.append({
+            "Display / Amostra": nome_i,
+            "Cód. Royal": item.get("codigo_royal", ""),
+            "Vencimento": venc_i or "-",
+            "Dias / Status": status_txt,
+            "_dias": dias_rest if dias_rest is not None else 999999,
+            "Saldo Total": total_i
+        })
+
+if amostras_monitoradas:
+    amostras_monitoradas.sort(key=lambda x: x["_dias"])
+    criticas = [a for a in amostras_monitoradas if a["_dias"] <= 15]
+    if criticas:
+        resumo_crit = " | ".join([f"{a['Display / Amostra']} ({a['Dias / Status']})" for a in criticas[:4]])
+        alerta_aviso(f"⏳ Atenção com amostras/vencimentos: {resumo_crit}")
+
+# --- TELA EXCLUSIVA: ESTOQUE, AMOSTRAS, NF E SAÍDAS POR FILIAL ---
+if tela_atual == "📊 Estoque, Amostras, NF e Saídas":
+    st.subheader("📊 Estoque, Amostras, Notas Fiscais e Saídas por Filial")
     col_vf1, col_vf2, col_vf3 = st.columns([2, 1, 1])
     with col_vf1:
         filial_visao = st.selectbox("Selecione a Filial:", ["Todas"] + TODAS_FILIAIS, key="visao_filial_sel")
@@ -1083,14 +1421,27 @@ if tela_atual == "📊 Estoque, Entradas e Saídas":
     with col_vf3:
         data_fim_visao = st.date_input("Data Final:", value=None, format="DD/MM/YYYY", key="visao_data_fim")
 
+    st.markdown("### ⏳ Amostras e Controle de Vencimento")
+    if not amostras_monitoradas:
+        st.info("Nenhuma amostra (iniciando com AM ou com data de vencimento) cadastrada ainda.")
+    else:
+        df_am_visao = pd.DataFrame([{k: v for k, v in a.items() if k != "_dias"} for a in amostras_monitoradas])
+        st.dataframe(df_am_visao, use_container_width=True, hide_index=True)
+
+    st.divider()
     linhas_estoque = []
     filiais_alvo = TODAS_FILIAIS if filial_visao == "Todas" else [filial_visao]
     for item in dados_displays:
         saldos = item.get("saldos_por_filial", {})
+        venc_i = item.get("data_vencimento", "")
+        _, status_v = _status_vencimento(venc_i)
         for fl in filiais_alvo:
             linhas_estoque.append({
                 "Código Royal": item.get("codigo_royal", ""),
                 "Display": item.get("nome", ""),
+                "Tipo": "Amostra" if _eh_amostra(item.get("nome", ""), venc_i, bool(item.get("eh_amostra", False))) else "Material",
+                "Vencimento": venc_i or "-",
+                "Prazo": status_v,
                 "Filial": fl,
                 "Saldo Atual": int(saldos.get(fl, 0))
             })
@@ -1107,7 +1458,78 @@ if tela_atual == "📊 Estoque, Entradas e Saídas":
         _renderizar_botoes_exportacao(df_est_visao, f"estoque_atual_{_slug_arquivo(filial_visao)}", "exp_est_visao")
 
     st.divider()
-    aba_v_saidas, aba_v_entradas = st.tabs(["📤 Saídas Registradas", "📥 Entradas e Ajustes de Estoque"])
+    aba_v_notas, aba_v_saidas, aba_v_entradas = st.tabs([
+        "🧾 Notas Fiscais Recebidas",
+        "📤 Saídas Registradas",
+        "📥 Entradas e Ajustes de Estoque"
+    ])
+
+    with aba_v_notas:
+        if not notas_atuais:
+            st.info("Nenhuma nota fiscal lançada ainda.")
+        else:
+            df_notas_base = pd.DataFrame(notas_atuais)
+            if filial_visao != "Todas" and "filial" in df_notas_base.columns:
+                df_notas_base = df_notas_base[df_notas_base["filial"] == filial_visao]
+
+            busca_nf = st.text_input("Buscar por Nº da Nota, Chave, Material ou Fornecedor:", key="visao_busca_nf").strip().lower()
+            datas_nf_parse = pd.to_datetime(df_notas_base.get("data", ""), format="%d/%m/%Y", errors="coerce").dt.date
+            mask_nf = pd.Series(True, index=df_notas_base.index)
+            if data_ini_visao is not None:
+                mask_nf &= datas_nf_parse.isna() | (datas_nf_parse >= data_ini_visao)
+            if data_fim_visao is not None:
+                mask_nf &= datas_nf_parse.isna() | (datas_nf_parse <= data_fim_visao)
+
+            if busca_nf and not df_notas_base.empty:
+                def _bate_nf(row):
+                    if (
+                        busca_nf in str(row.get("nota", "")).lower()
+                        or busca_nf in str(row.get("chave_nfe", "")).lower()
+                        or busca_nf in str(row.get("observacao", "")).lower()
+                    ):
+                        return True
+                    for it_n in row.get("itens", []):
+                        if (
+                            busca_nf in str(it_n.get("material_lote", "")).lower()
+                            or busca_nf in str(it_n.get("cod_mestre", "")).lower()
+                            or busca_nf in str(it_n.get("forn", "")).lower()
+                        ):
+                            return True
+                    return False
+                mask_nf &= df_notas_base.apply(_bate_nf, axis=1)
+
+            df_notas_filt = df_notas_base[mask_nf]
+            total_un_nf = int(df_notas_filt["total_qtd"].sum()) if not df_notas_filt.empty and "total_qtd" in df_notas_filt.columns else 0
+            st.caption(f"Filial: **{filial_visao}**  |  Notas encontradas: **{len(df_notas_filt)}**  |  Total de unidades recebidas: **{total_un_nf}**")
+
+            if df_notas_filt.empty:
+                st.info("Nenhuma nota fiscal encontrada para os filtros selecionados.")
+            else:
+                cols_resumo_nf = [c for c in ["data", "nota", "filial", "qtd_itens", "total_qtd", "chave_nfe", "observacao", "data_hora_registro"] if c in df_notas_filt.columns]
+                df_resumo_nf_exibir = df_notas_filt[cols_resumo_nf].iloc[::-1]
+                st.dataframe(df_resumo_nf_exibir, use_container_width=True, hide_index=True)
+
+                linhas_itens_nf = []
+                for _, r_nf in df_notas_filt.iloc[::-1].iterrows():
+                    for it_n in r_nf.get("itens", []):
+                        venc_it = it_n.get("data_vencimento", "")
+                        _, prazo_it = _status_vencimento(venc_it)
+                        linhas_itens_nf.append({
+                            "Data": r_nf.get("data", ""),
+                            "Nota": r_nf.get("nota", ""),
+                            "Filial": r_nf.get("filial", ""),
+                            "Material/Lote": it_n.get("material_lote", ""),
+                            "Cód. Mestre": it_n.get("cod_mestre", ""),
+                            "Forn": it_n.get("forn", ""),
+                            "Qtd": it_n.get("qtd", 0),
+                            "Vencimento": venc_it or "-",
+                            "Prazo": prazo_it
+                        })
+                if linhas_itens_nf:
+                    st.markdown("#### Detalhamento dos Itens das Notas")
+                    df_itens_nf = pd.DataFrame(linhas_itens_nf)
+                    st.dataframe(df_itens_nf, use_container_width=True, hide_index=True)
+                    _renderizar_botoes_exportacao(df_itens_nf, f"notas_fiscais_itens_{_slug_arquivo(filial_visao)}", "exp_nf_itens")
 
     with aba_v_saidas:
         if not saidas_atuais:
@@ -1213,12 +1635,17 @@ with st.expander("🧪 Status da Persistência (GitHub) e Leitura dos JSONs"):
             _limpar_caches_github()
             st.rerun()
 
-    aba_t_saidas, aba_t_entradas, aba_t_disp, aba_t_preset = st.tabs([
+    aba_t_notas, aba_t_saidas, aba_t_entradas, aba_t_disp, aba_t_preset = st.tabs([
+        "🧾 Notas Fiscais (JSON)",
         "📤 Saídas (JSON)",
         "📥 Entradas/Ajustes (JSON)",
         "📦 Displays (JSON)",
         "✉️ Presets (JSON)"
     ])
+
+    with aba_t_notas:
+        st.write("Total de notas em notas_fiscais.json:", len(notas_atuais))
+        st.json(notas_atuais)
 
     with aba_t_saidas:
         st.write("Total de registros em saidas_displays.json:", len(saidas_atuais))
@@ -1237,12 +1664,157 @@ with st.expander("🧪 Status da Persistência (GitHub) e Leitura dos JSONs"):
 if "msg_estoque_atualizado" in st.session_state:
     alerta_sucesso(st.session_state.pop("msg_estoque_atualizado"))
 
-# --- CADASTRAR DISPLAY, ATUALIZAR ESTOQUE / FOTO E PRESETS DE E-MAIL ---
-with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", expanded="manter_expander_estoque" in st.session_state):
-    aba_cad, aba_inc_lote, aba_est, aba_preset = st.tabs([
+# --- ENTRADA DE NOTA FISCAL (NF) COM CHAVE DE 44 DÍGITOS ---
+if "itens_nf_rascunho" not in st.session_state:
+    st.session_state["itens_nf_rascunho"] = []
+
+with st.expander("🧾 Entrada de Nota Fiscal (NF) e Busca por Chave", expanded="manter_expander_nf" in st.session_state):
+    st.markdown("#### 🔑 Preenchimento por Chave da NF-e (44 dígitos)")
+    col_ch1, col_ch2 = st.columns([3, 1])
+    with col_ch1:
+        chave_nfe_input = st.text_input(
+            "Cole a Chave de Acesso (44 dígitos):",
+            placeholder="Ex: 35261212345678000199550010009003791123456789",
+            key="nf_chave_input"
+        )
+    with col_ch2:
+        st.markdown("<br>", unsafe_allow_html=True)
+        buscar_chave_clicado = st.button("🔍 Buscar Chave", use_container_width=True, key="btn_buscar_chave_nf")
+
+    if buscar_chave_clicado:
+        info_chave, msg_chave = _interpretar_chave_nfe(chave_nfe_input)
+        if not info_chave:
+            st.warning(msg_chave)
+        else:
+            st.session_state["nf_numero_input"] = info_chave["numero_nota"]
+            if info_chave["data_sugerida"]:
+                st.session_state["nf_data_input"] = info_chave["data_sugerida"]
+            if not str(st.session_state.get("nf_forn_input", "") or "").strip():
+                st.session_state["nf_forn_input"] = info_chave["fornecedor_sugerido"]
+            if info_chave["itens_sugeridos"]:
+                st.session_state["itens_nf_rascunho"] = info_chave["itens_sugeridos"]
+                st.session_state["msg_estoque_atualizado"] = (
+                    f"🔑 Chave decodificada e itens preenchidos! NF {info_chave['numero_nota']} "
+                    f"(Série {info_chave['serie']} | Competência {info_chave['competencia']})."
+                )
+            else:
+                st.session_state["msg_estoque_atualizado"] = (
+                    f"🔑 Dados extraídos da chave! NF: {info_chave['numero_nota']} | "
+                    f"Série: {info_chave['serie']} | Competência: {info_chave['competencia']} | "
+                    f"Emitente: {info_chave['cnpj_emitente']}. Complete os itens abaixo e finalize a nota."
+                )
+            st.session_state["manter_expander_nf"] = True
+            st.rerun()
+
+    st.divider()
+    st.markdown("#### Dados da Nota")
+    col_nf1, col_nf2, col_nf3 = st.columns([1.5, 1.5, 1.2])
+    with col_nf1:
+        numero_nota_input = st.text_input("Nota:", placeholder="Ex: 900379 ou fict", key="nf_numero_input")
+    with col_nf2:
+        filial_nf_input = st.selectbox("Filial:", TODAS_FILIAIS, key="nf_filial_input")
+    with col_nf3:
+        data_nf_input = st.date_input("Data da Nota:", value=agora_br().date(), format="DD/MM/YYYY", key="nf_data_input")
+
+    st.markdown("#### Edição de Itens")
+    col_it1, col_it2 = st.columns([2, 1.5])
+    with col_it1:
+        mat_lote_input = st.text_input("Material/Lote:", placeholder="Ex: AM DISPLAY ou DISPLAY...", key="nf_mat_lote_input")
+    with col_it2:
+        cod_mestre_input = st.text_input("Cód. Mestre / Royal:", placeholder="Ex: ROYMMK2952", key="nf_cod_mestre_input")
+
+    col_it3, col_it4, col_it5 = st.columns([1.8, 0.9, 1.3])
+    with col_it3:
+        forn_input = st.text_input("Forn:", placeholder="Ex: ROYAL CANIN", key="nf_forn_input")
+    with col_it4:
+        qtd_nf_input = st.number_input("Qtd:", min_value=1, step=1, value=1, key="nf_qtd_input")
+    with col_it5:
+        usar_venc_nf = st.checkbox("Informar Vencimento?", key="nf_usar_venc")
+        if usar_venc_nf:
+            venc_nf_input = st.date_input("Vencimento:", value=agora_br().date(), format="DD/MM/YYYY", key="nf_venc_input")
+        else:
+            venc_nf_input = None
+
+    if _eh_amostra(mat_lote_input, venc_nf_input):
+        _, st_v_nf = _status_vencimento(venc_nf_input)
+        st.caption(f"🧪 Identificado como **AMOSTRA** ({st_v_nf}).")
+
+    col_btn_nf1, col_btn_nf2 = st.columns([1.5, 1])
+    with col_btn_nf1:
+        if st.button("➕ ADD Item na Nota", use_container_width=True, key="btn_add_item_nf"):
+            if not mat_lote_input.strip():
+                st.warning("Informe o Material/Lote antes de adicionar.")
+            else:
+                st.session_state["itens_nf_rascunho"].append({
+                    "material_lote": mat_lote_input.strip().upper(),
+                    "cod_mestre": cod_mestre_input.strip().upper(),
+                    "forn": forn_input.strip().upper(),
+                    "qtd": int(qtd_nf_input),
+                    "data_vencimento": _formatar_data_br(venc_nf_input)
+                })
+                st.session_state["manter_expander_nf"] = True
+                st.rerun()
+    with col_btn_nf2:
+        if st.button("🧹 Limpar Itens", use_container_width=True, key="btn_limpar_itens_nf"):
+            st.session_state["itens_nf_rascunho"] = []
+            st.session_state["manter_expander_nf"] = True
+            st.rerun()
+
+    rascunho = st.session_state["itens_nf_rascunho"]
+    if rascunho:
+        df_rascunho = pd.DataFrame([
+            {
+                "MATERIAL/LOTE": r["material_lote"],
+                "CÓD MESTRE": r["cod_mestre"],
+                "FORN": r["forn"],
+                "QTD": r["qtd"],
+                "VENCIMENTO": r.get("data_vencimento") or "-"
+            }
+            for r in rascunho
+        ])
+        st.dataframe(df_rascunho, use_container_width=True, hide_index=True)
+
+        idx_remover = st.selectbox(
+            "Remover item da grade (opcional):",
+            options=list(range(len(rascunho))),
+            format_func=lambda i: f"#{i+1} — {rascunho[i]['material_lote']} (Qtd: {rascunho[i]['qtd']})",
+            key="nf_idx_remover"
+        )
+        if st.button("❌ REMOVER Item Selecionado", use_container_width=True, key="btn_remover_item_nf"):
+            st.session_state["itens_nf_rascunho"].pop(int(idx_remover))
+            st.session_state["manter_expander_nf"] = True
+            st.rerun()
+    else:
+        st.caption("Nenhum item adicionado à nota ainda.")
+
+    obs_nf_input = st.text_input("Observação da Nota (Opcional):", placeholder="Ex: Conferido na descarga", key="nf_obs_input")
+
+    if st.button("💾 FINALIZAR NOTA", use_container_width=True, key="btn_finalizar_nf"):
+        if not numero_nota_input.strip():
+            st.warning("Informe o número ou identificação da Nota.")
+        elif not rascunho:
+            st.warning("Adicione pelo menos um item antes de finalizar a nota.")
+        else:
+            ok_nf, msg_nf = finalizar_nota_fiscal_entrada(
+                numero_nota=numero_nota_input,
+                filial=filial_nf_input,
+                data_nf_str=data_nf_input.strftime("%d/%m/%Y"),
+                itens_nota=rascunho,
+                observacao=obs_nf_input,
+                chave_nfe=chave_nfe_input
+            )
+            st.session_state["itens_nf_rascunho"] = []
+            st.session_state["msg_estoque_atualizado"] = ("✅ " if ok_nf else "⚠️ ") + msg_nf
+            st.session_state["manter_expander_nf"] = True
+            st.rerun()
+
+# --- CADASTRAR DISPLAY, ATUALIZAR ESTOQUE / FOTO, EXCLUIR E PRESETS DE E-MAIL ---
+with st.expander("📋 Cadastrar Display, Amostra, Estoque, Foto, Exclusão e Presets", expanded="manter_expander_estoque" in st.session_state):
+    aba_cad, aba_inc_lote, aba_est, aba_del_disp, aba_preset = st.tabs([
         "➕ Novo / Salvar Display",
         "📥 Incluir Saldo por Filial",
         "🔄 Estoque e Foto",
+        "🗑️ Excluir Display",
         "✉️ Presets de E-mail"
     ])
 
@@ -1251,13 +1823,20 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
         with c1:
             royal_cad = st.text_input("Código Royal:", placeholder="Ex: ROYMMK1234", key="royal_cad_json")
         with c2:
-            novo_display_input = st.text_input("Nome do material/display:", placeholder="Ex: DISPLAY NOVO MODELO", key="novo_display_json")
+            novo_display_input = st.text_input("Nome do material/display/amostra:", placeholder="Ex: AM DISPLAY... ou DISPLAY...", key="novo_display_json")
 
-        c3, c4 = st.columns([2, 1])
+        c3, c4, c5 = st.columns([1.8, 1, 1.2])
         with c3:
             filial_cadastro = st.selectbox("Filial:", TODAS_FILIAIS, key="filial_display_json")
         with c4:
             saldo_cadastro = st.number_input("Saldo:", min_value=0, step=1, value=0, key="saldo_display_json")
+        with c5:
+            tem_venc_cad = st.checkbox("Tem vencimento?", key="tem_venc_cad_json")
+            venc_cad = st.date_input("Data Vencimento:", value=agora_br().date(), format="DD/MM/YYYY", key="venc_cad_json") if tem_venc_cad else None
+
+        if _eh_amostra(novo_display_input, venc_cad):
+            _, st_v_cad = _status_vencimento(venc_cad)
+            st.caption(f"🧪 Classificado como **AMOSTRA** ({st_v_cad}).")
 
         obs_cad = st.text_input("Observação da entrada/cadastro (Opcional):", placeholder="Ex: Recebimento inicial / NF 1234", key="obs_cad_json")
         st.caption("A imagem será salva no GitHub e vinculada pelo Código Royal (ex.: `ROYMMK1234.png`) ou pelo nome do display.")
@@ -1273,7 +1852,8 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
                     filial_cadastro,
                     saldo_cadastro,
                     caminho_imagem=caminho_foto,
-                    observacao=obs_cad
+                    observacao=obs_cad,
+                    data_vencimento=venc_cad
                 )
                 sufixo_gh = " e sincronizado no GitHub!" if ok_gh and github_ativo() else "!"
                 if status == "criado":
@@ -1300,6 +1880,10 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
 
             item_lote = obter_item_display(dados_displays, disp_lote) or {}
             saldos_atuais_lote = item_lote.get("saldos_por_filial", {})
+            venc_lote = item_lote.get("data_vencimento", "")
+            if _eh_amostra(disp_lote, venc_lote, bool(item_lote.get("eh_amostra", False))):
+                _, st_v_lote = _status_vencimento(venc_lote)
+                st.caption(f"🧪 Amostra — Vencimento: `{venc_lote or '-'}` ({st_v_lote})")
 
             entradas_filiais = {}
             for fl in TODAS_FILIAIS:
@@ -1330,6 +1914,7 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
             disp_existente = st.selectbox("Escolha o display já cadastrado:", lista_displays, key="disp_est_sel")
             item_atual = obter_item_display(dados_displays, disp_existente)
             royal_atual = item_atual.get("codigo_royal", "") if item_atual else ""
+            venc_atual = item_atual.get("data_vencimento", "") if item_atual else ""
 
             filial_est = st.selectbox("Filial para atualizar:", TODAS_FILIAIS, key="filial_est_sel")
             saldo_atual_est = obter_saldo_display(dados_displays, disp_existente, filial_est)
@@ -1342,12 +1927,16 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
             royal_para_busca = royal_edit.strip().upper() or royal_atual
             img_atual = _resolver_imagem_por_codigo_royal(royal_para_busca, nome_display=disp_existente)
 
+            dt_v_atual = _parse_data_flexivel(venc_atual)
+            _, st_v_est = _status_vencimento(dt_v_atual)
+
             col_res, col_img = st.columns([2, 1])
             with col_res:
                 st.markdown(
                     f'<div style="background-color: #EEF4FA; border: 1px solid #BFD4EA; border-radius: 6px; padding: 10px 12px; color: #0D3B66; margin-bottom: 10px;">'
                     f'<b>Código Royal atual:</b> {royal_atual or "Não informado"}<br>'
-                    f'<b>Saldo atual em {filial_est}:</b> {saldo_atual_est}'
+                    f'<b>Saldo atual em {filial_est}:</b> {saldo_atual_est}<br>'
+                    f'<b>Vencimento atual:</b> {venc_atual or "-"} ({st_v_est})'
                     f'</div>',
                     unsafe_allow_html=True
                 )
@@ -1356,6 +1945,9 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
                     st.image(img_atual, caption=f"Imagem: {os.path.basename(img_atual)}", width=130)
                 else:
                     st.caption(f"Sem foto encontrada para `{royal_para_busca or disp_existente}`.")
+
+            atualizar_venc_est = st.checkbox("Definir / atualizar data de vencimento?", value=bool(dt_v_atual), key=f"chk_venc_est_{_slug_arquivo(disp_existente)}")
+            novo_venc_est = st.date_input("Data de Vencimento:", value=dt_v_atual or agora_br().date(), format="DD/MM/YYYY", key=f"dt_venc_est_{_slug_arquivo(disp_existente)}") if atualizar_venc_est else None
 
             foto_edit = st.file_uploader("Upload de foto:", type=["png", "jpg", "jpeg"], key=f"foto_est_edit_{_slug_arquivo(disp_existente)}")
             tipo_ajuste = st.radio("Como deseja atualizar o saldo?", ["Somar entrada (+)", "Definir saldo exato (=)"], horizontal=True, key="tipo_ajuste_est")
@@ -1384,13 +1976,37 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
                         novo_codigo_royal=royal_edit,
                         caminho_imagem=nova_img,
                         observacao=obs_est,
-                        tipo_operacao_label=label_op_est
+                        tipo_operacao_label=label_op_est,
+                        data_vencimento=novo_venc_est
                     )
                     if ok_upd:
                         st.session_state["msg_estoque_atualizado"] = (
                             f"✅ Atualizado! '{disp_existente}' em {filial_est}: "
                             f"{saldo_atual_est} → {int(novo_saldo_previsto)}."
                         )
+                    st.session_state["manter_expander_estoque"] = True
+                    st.rerun()
+
+    with aba_del_disp:
+        if not lista_displays:
+            st.info("Nenhum display ou amostra cadastrado para excluir.")
+        else:
+            disp_excluir = st.selectbox("Escolha o display ou amostra para apagar:", lista_displays, key="disp_del_sel")
+            item_del = obter_item_display(dados_displays, disp_excluir) or {}
+            saldos_del = item_del.get("saldos_por_filial", {})
+            resumo_del_str = ", ".join([f"{fl}: {int(saldos_del.get(fl, 0))}" for fl in TODAS_FILIAIS])
+            st.caption(f"Cód. Royal: `{item_del.get('codigo_royal', '-') or '-'}` | Saldos: {resumo_del_str}")
+
+            obs_del = st.text_input("Motivo da exclusão (Opcional):", placeholder="Ex: Cadastro duplicado / amostra encerrada", key="obs_del_json")
+            confirmar_del = st.checkbox("Confirmo que desejo excluir permanentemente este item do cadastro", key="conf_del_disp")
+
+            if st.button("🗑️ Apagar Display / Amostra", use_container_width=True, key="btn_apagar_disp"):
+                if not confirmar_del:
+                    st.warning("Marque a caixa de confirmação antes de apagar.")
+                else:
+                    ok_del, _ = excluir_display_json(disp_excluir, observacao=obs_del)
+                    if ok_del:
+                        st.session_state["msg_estoque_atualizado"] = f"🗑️ Item '{disp_excluir}' removido e salvo no GitHub!"
                     st.session_state["manter_expander_estoque"] = True
                     st.rerun()
 
@@ -1431,9 +2047,23 @@ with st.expander("📋 Cadastrar Display, Estoque, Foto e Presets de E-mail", ex
 if "manter_expander_estoque" in st.session_state:
     del st.session_state["manter_expander_estoque"]
 
-# --- CONSULTA RÁPIDA DE SAÍDAS E ENTRADAS (COM FILTRO POR DATA E EXPORTAÇÃO) ---
-with st.expander("📊 Consultar Histórico de Saídas e Entradas (Por Data / Filial)"):
-    aba_hist_saidas, aba_hist_entradas = st.tabs(["📤 Histórico de Saídas", "📥 Histórico de Entradas / Ajustes"])
+if "manter_expander_nf" in st.session_state:
+    del st.session_state["manter_expander_nf"]
+
+# --- CONSULTA RÁPIDA DE AMOSTRAS, SAÍDAS E ENTRADAS (COM FILTRO POR DATA E EXPORTAÇÃO) ---
+with st.expander("📊 Consultar Amostras, Saídas e Entradas (Por Data / Filial)"):
+    aba_hist_am, aba_hist_saidas, aba_hist_entradas = st.tabs([
+        "⏳ Amostras / Vencimentos",
+        "📤 Histórico de Saídas",
+        "📥 Histórico de Entradas / Ajustes"
+    ])
+
+    with aba_hist_am:
+        if not amostras_monitoradas:
+            st.info("Nenhuma amostra registrada ainda.")
+        else:
+            df_h_am = pd.DataFrame([{k: v for k, v in a.items() if k != "_dias"} for a in amostras_monitoradas])
+            st.dataframe(df_h_am, use_container_width=True, hide_index=True)
 
     with aba_hist_saidas:
         if not saidas_atuais:
@@ -1603,10 +2233,13 @@ if cliente is not None and codigo_int is not None:
         royal_d = str(item_obj.get("codigo_royal", "") or "").strip().upper()
         saldo_d = obter_saldo_display(dados_displays, nome_disp, filial_selecionada)
         img_d = _resolver_imagem_por_codigo_royal(royal_d, nome_display=nome_disp)
+        venc_d = item_obj.get("data_vencimento", "")
+        _, prazo_d = _status_vencimento(venc_d)
+        info_prazo_txt = f" | Venc: {venc_d} ({prazo_d})" if venc_d else ""
 
         col_d1, col_d2, col_d3 = st.columns([3, 1, 1])
         with col_d1:
-            st.markdown(f"**{nome_disp}**  \nCód. Royal: `{royal_d or '-'}` | Saldo em {filial_selecionada}: **{saldo_d}**")
+            st.markdown(f"**{nome_disp}**  \nCód. Royal: `{royal_d or '-'}` | Saldo em {filial_selecionada}: **{saldo_d}**{info_prazo_txt}")
         with col_d2:
             qtd_item = st.number_input("Qtd:", min_value=1, step=1, value=1, key=f"qtd_{_slug_arquivo(nome_disp)}")
         with col_d3:
