@@ -11,6 +11,7 @@ import io
 import time
 import base64
 import unicodedata
+from difflib import SequenceMatcher
 import requests
 import smtplib
 from email.mime.multipart import MIMEMultipart
@@ -19,7 +20,7 @@ from email.mime.text import MIMEText
 from email.mime.image import MIMEImage
 from email import encoders
 
-st.set_page_config(page_title="Emissão Rápida - Displays", layout="centered")
+st.set_page_config(page_title="Emissão de Recibos MPDV", layout="centered")
 
 TZ_BR = ZoneInfo("America/Sao_Paulo")
 
@@ -109,6 +110,19 @@ st.markdown("""
         color: #111111 !important;
         border: 1px solid #9E9E9E !important;
     }
+
+    .rodape-mpdv {
+        margin-top: 42px;
+        padding-top: 12px;
+        border-top: 1px solid #EAECEF;
+        text-align: center;
+        font-size: 11px !important;
+        color: #777777 !important;
+    }
+    .rodape-mpdv * {
+        font-size: 11px !important;
+        color: #777777 !important;
+    }
     </style>
 """, unsafe_allow_html=True)
 
@@ -121,6 +135,12 @@ def alerta_aviso(texto):
 
 def alerta_erro(texto):
     st.markdown(f'<div style="background-color: #FFEBEE; padding: 12px; border-radius: 5px; border-left: 5px solid #F44336; color: #B71C1C; font-weight: bold; margin-bottom: 15px;">{texto}</div>', unsafe_allow_html=True)
+
+def renderizar_rodape():
+    st.markdown(
+        '<div class="rodape-mpdv">Desenvolvido por Benedito Bandola</div>',
+        unsafe_allow_html=True
+    )
 
 
 # --- 1. E-MAILS E CONFIGURAÇÕES ---
@@ -137,8 +157,6 @@ MEUS_EMAILS = [
     "beneditobandola@gmail.com",
     "benedito.bandola@minassal.com.br"
 ]
-
-GRUPOS_PADRAO = ["Royal", "Mars", "Outro"]
 
 ARQUIVO_JSON_DISPLAYS = "displays.json"
 ARQUIVO_JSON_SAIDAS = "saidas_displays.json"
@@ -163,7 +181,7 @@ CODIGOS_ROYAL_PADRAO = {
 # --- HELPERS DE GRUPO / FABRICANTE / FORNECEDOR ---
 def _normalizar_grupo(grupo_txt, nome_item="", cod_mestre="", forn=""):
     g = str(grupo_txt or "").strip()
-    if g and g.lower() not in ("outro", "nenhum", "sem grupo", "-"):
+    if g and g.lower() not in ("outro", "nenhum", "sem grupo", "-", "manter atual"):
         return g.title() if g.lower() in ("royal", "mars") else g.upper()
 
     combinado = f"{nome_item} {cod_mestre} {forn}".upper()
@@ -172,6 +190,55 @@ def _normalizar_grupo(grupo_txt, nome_item="", cod_mestre="", forn=""):
     if "MARS" in combinado:
         return "Mars"
     return "Geral"
+
+
+# --- DETECÇÃO DE NOMES PARECIDOS (EVITAR DUPLICIDADE MANUAL vs. NF) ---
+def _palavras_chave_nome(texto):
+    limpo = unicodedata.normalize("NFKD", str(texto or ""))
+    limpo = "".join(ch for ch in limpo if not unicodedata.combining(ch)).upper()
+    limpo = re.sub(r"[^A-Z0-9]+", " ", limpo).strip()
+    ignorar = {"DE", "DA", "DO", "DAS", "DOS", "PARA", "COM", "EM", "E", "DISPLAY", "AM", "AMOSTRA"}
+    return [p for p in limpo.split() if len(p) >= 2 and p not in ignorar]
+
+def _normalizar_texto_similaridade(texto):
+    sem_acentos = unicodedata.normalize("NFKD", str(texto or ""))
+    sem_acentos = "".join(ch for ch in sem_acentos if not unicodedata.combining(ch)).upper()
+    sem_acentos = re.sub(r"^(AM|AMOSTRA)\s+", "", sem_acentos)
+    return re.sub(r"[^A-Z0-9]+", " ", sem_acentos).strip()
+
+def buscar_nomes_parecidos(nome_candidato, lista_nomes_existentes, limite_score=0.62, max_resultados=4):
+    cand_upper = str(nome_candidato or "").strip().upper()
+    cand_norm = _normalizar_texto_similaridade(cand_upper)
+    if not cand_norm or len(cand_norm) < 3:
+        return []
+
+    cand_tokens = set(_palavras_chave_nome(cand_upper))
+    candidatos = []
+
+    for nome_ex in lista_nomes_existentes:
+        ex_upper = str(nome_ex or "").strip().upper()
+        if not ex_upper or ex_upper == cand_upper:
+            continue
+        ex_norm = _normalizar_texto_similaridade(ex_upper)
+        if not ex_norm:
+            continue
+
+        ratio = SequenceMatcher(None, cand_norm, ex_norm).ratio()
+        ex_tokens = set(_palavras_chave_nome(ex_upper))
+        inter = len(cand_tokens & ex_tokens)
+        union = len(cand_tokens | ex_tokens)
+        jaccard = (inter / union) if union else 0.0
+        contido = (cand_norm in ex_norm or ex_norm in cand_norm) and min(len(cand_norm), len(ex_norm)) >= 5
+
+        score = max(ratio, (ratio * 0.5 + jaccard * 0.5) if inter >= 1 else ratio)
+        if contido:
+            score = max(score, 0.78)
+
+        if score >= limite_score or (inter >= 2 and ratio >= 0.48):
+            candidatos.append((score, ex_upper))
+
+    candidatos.sort(key=lambda x: x[0], reverse=True)
+    return [nome for _, nome in candidatos[:max_resultados]]
 
 
 # --- REGRAS DE AMOSTRA E VENCIMENTO ---
@@ -694,7 +761,7 @@ def _normalizar_dados_json(dados):
             normalizados.append(normalizado)
     return normalizados
 
-def salvar_displays_json(dados, mensagem_commit="Atualiza displays.json via Emissão Rápida"):
+def salvar_displays_json(dados, mensagem_commit="Atualiza displays.json via Emissão de Recibos MPDV"):
     return salvar_json_persistente(ARQUIVO_JSON_DISPLAYS, dados, mensagem_commit)
 
 def salvar_imagem_upload(uploaded_file, codigo_royal, nome_display=None):
@@ -760,7 +827,6 @@ def carregar_e_sincronizar_displays(forcar_github=False):
     return dados
 
 def limpar_itens_totalmente_zerados():
-    """Remove do displays.json apenas itens que estão com saldo 0 em TODAS as filiais."""
     dados = carregar_e_sincronizar_displays(forcar_github=True)
     mantidos = []
     removidos = []
@@ -834,10 +900,6 @@ def carregar_notas_json(forcar_github=False):
     return dados if isinstance(dados, list) else []
 
 def finalizar_nota_fiscal_entrada(numero_nota, filial, data_nf_str, itens_nota, observacao="", chave_nfe=""):
-    """
-    Lança os itens da nota SOMENTE na filial selecionada, atualiza/cria no displays.json,
-    registra em entradas_displays.json e salva em notas_fiscais.json.
-    """
     dados = carregar_e_sincronizar_displays(forcar_github=True)
     notas = carregar_notas_json(forcar_github=True)
     data_hora_reg = agora_br().strftime("%d/%m/%Y %H:%M")
@@ -963,10 +1025,6 @@ def finalizar_nota_fiscal_entrada(numero_nota, filial, data_nf_str, itens_nota, 
     return False, "A nota foi processada localmente, mas houve alerta ao gravar no GitHub."
 
 def estornar_e_excluir_nota_fiscal(indice_na_lista, observacao_estorno=""):
-    """
-    Apaga a nota de notas_fiscais.json e estorna o lançamento SOMENTE na filial da nota,
-    respeitando o saldo anterior registrado na última entrada/ajuste daquela filial quando disponível.
-    """
     dados = carregar_e_sincronizar_displays(forcar_github=True)
     notas = carregar_notas_json(forcar_github=True)
     entradas = carregar_entradas_json(forcar_github=True)
@@ -1617,8 +1675,8 @@ class ReciboPDF(FPDF):
         self.cell(85, 5, 'ASSINATURA CLIENTE', align='C', ln=1)
 
 
-# --- 3. INTERFACE ---
-st.title("📦 Emissão Rápida - Displays")
+# --- 3. INTERFACE PRINCIPAL ---
+st.title("Emissão de Recibos MPDV")
 
 if not github_ativo():
     alerta_aviso(
@@ -1626,11 +1684,18 @@ if not github_ativo():
         "Os dados estão sendo salvos apenas localmente e podem sumir se o app reiniciar."
     )
 
-tela_atual = st.radio(
-    "Tela:",
-    ["🚀 Emissão Rápida", "📊 Estoque, Amostras, NF e Saídas"],
+MENU_OPCOES = [
+    "1. Emissão de Recibo",
+    "2. Entrada de Nota Fiscal (NF)",
+    "3. Estoque, Amostras e Cadastros",
+    "4. Históricos e Relatórios"
+]
+
+menu_ativo = st.radio(
+    "Menu Principal:",
+    MENU_OPCOES,
     horizontal=True,
-    key="tela_atual_radio"
+    key="menu_principal_mpdv"
 )
 st.divider()
 
@@ -1646,7 +1711,6 @@ grupos_cadastrados = sorted({
     for it in dados_displays
 } | {"Royal", "Mars", "Geral"})
 
-# --- MONITOR DE AMOSTRAS E DIAS PARA VENCIMENTO ---
 amostras_monitoradas = []
 for item in dados_displays:
     nome_i = item.get("nome", "")
@@ -1672,365 +1736,236 @@ if amostras_monitoradas:
         resumo_crit = " | ".join([f"{a['Display / Amostra']} ({a['Dias / Status']})" for a in criticas[:4]])
         alerta_aviso(f"⏳ Atenção com amostras/vencimentos: {resumo_crit}")
 
-# --- TELA EXCLUSIVA: ESTOQUE, AMOSTRAS, NF E SAÍDAS POR FILIAL ---
-if tela_atual == "📊 Estoque, Amostras, NF e Saídas":
-    st.subheader("📊 Estoque, Amostras, Notas Fiscais e Saídas por Filial")
-    col_vf1, col_vf2, col_vf3 = st.columns([2, 1, 1])
-    with col_vf1:
-        filial_visao = st.selectbox("Selecione a Filial:", ["Todas"] + TODAS_FILIAIS, key="visao_filial_sel")
-    with col_vf2:
-        data_ini_visao = st.date_input("Data Inicial:", value=None, format="DD/MM/YYYY", key="visao_data_ini")
-    with col_vf3:
-        data_fim_visao = st.date_input("Data Final:", value=None, format="DD/MM/YYYY", key="visao_data_fim")
-
-    col_vg1, col_vg2 = st.columns([2, 2])
-    with col_vg1:
-        grupo_visao = st.selectbox("Filtrar Grupo / Fabricante:", ["Todos"] + grupos_cadastrados, key="visao_grupo_sel")
-    with col_vg2:
-        st.markdown("<br>", unsafe_allow_html=True)
-        ocultar_zerados = st.checkbox("Ocultar itens com Saldo Atual = 0", value=True, key="ocultar_zerados_est")
-
-    st.markdown("### ⏳ Amostras e Controle de Vencimento")
-    if not amostras_monitoradas:
-        st.info("Nenhuma amostra (iniciando com AM ou com data de vencimento) cadastrada ainda.")
-    else:
-        amostras_exibir = [
-            a for a in amostras_monitoradas
-            if (not ocultar_zerados or int(a.get("Saldo Total", 0)) > 0)
-            and (grupo_visao == "Todos" or a.get("Grupo") == grupo_visao)
-        ]
-        if not amostras_exibir:
-            st.info("Nenhuma amostra encontrada para o filtro atual.")
-        else:
-            df_am_visao = pd.DataFrame([{k: v for k, v in a.items() if k != "_dias"} for a in amostras_exibir])
-            st.dataframe(df_am_visao, use_container_width=True, hide_index=True)
-
-    st.divider()
-    linhas_estoque = []
-    filiais_alvo = TODAS_FILIAIS if filial_visao == "Todas" else [filial_visao]
-    for item in dados_displays:
-        saldos = item.get("saldos_por_filial", {})
-        venc_i = item.get("data_vencimento", "")
-        grupo_i = _normalizar_grupo(item.get("grupo", ""), nome_item=item.get("nome", ""), cod_mestre=item.get("codigo_royal", ""))
-        if grupo_visao != "Todos" and grupo_i != grupo_visao:
-            continue
-        _, status_v = _status_vencimento(venc_i)
-        for fl in filiais_alvo:
-            saldo_fl_val = int(saldos.get(fl, 0))
-            if ocultar_zerados and saldo_fl_val == 0:
-                continue
-            linhas_estoque.append({
-                "Grupo": grupo_i,
-                "Código Royal": item.get("codigo_royal", ""),
-                "Display": item.get("nome", ""),
-                "Tipo": "Amostra" if _eh_amostra(item.get("nome", ""), venc_i, bool(item.get("eh_amostra", False))) else "Material",
-                "Vencimento": venc_i or "-",
-                "Prazo": status_v,
-                "Filial": fl,
-                "Saldo Atual": saldo_fl_val
-            })
-
-    df_est_visao = pd.DataFrame(linhas_estoque)
-    total_estoque_visao = int(df_est_visao["Saldo Atual"].sum()) if not df_est_visao.empty else 0
-
-    st.markdown("### 📦 Estoque Atual")
-    st.caption(f"Filial: **{filial_visao}**  |  Grupo: **{grupo_visao}**  |  Linhas exibidas: **{len(df_est_visao)}**  |  Total em estoque: **{total_estoque_visao}**")
-    if df_est_visao.empty:
-        st.info("Nenhum item com saldo encontrado para o filtro atual.")
-    else:
-        st.dataframe(df_est_visao, use_container_width=True, hide_index=True)
-        _renderizar_botoes_exportacao(df_est_visao, f"estoque_atual_{_slug_arquivo(filial_visao)}", "exp_est_visao")
-
-    with st.expander("🧹 Limpeza de Itens Zerados em Todas as Filiais"):
-        st.caption("Remove do `displays.json` apenas os itens que estiverem com saldo 0 em todas as 4 filiais (histórico de entradas/saídas/notas permanece preservado).")
-        conf_limpa_zero = st.checkbox("Confirmo remover itens com saldo 0 em todas as filiais", key="conf_limpa_zero_est")
-        if st.button("🧹 Remover Itens Zerados do Cadastro", use_container_width=True, key="btn_limpa_zero_est"):
-            if not conf_limpa_zero:
-                st.warning("Marque a caixa de confirmação antes de limpar.")
-            else:
-                ok_lz, rem_lz = limpar_itens_totalmente_zerados()
-                if ok_lz and rem_lz:
-                    st.session_state["msg_estoque_atualizado"] = f"🧹 Removidos {len(rem_lz)} item(ns) zerado(s): {', '.join(rem_lz[:6])}"
-                elif ok_lz:
-                    st.session_state["msg_estoque_atualizado"] = "ℹ️ Nenhum item estava zerado em todas as filiais."
-                st.rerun()
-
-    st.divider()
-    aba_v_notas, aba_v_saidas, aba_v_entradas = st.tabs([
-        "🧾 Notas Fiscais Recebidas",
-        "📤 Saídas Registradas",
-        "📥 Entradas e Ajustes de Estoque"
-    ])
-
-    with aba_v_notas:
-        if not notas_atuais:
-            st.info("Nenhuma nota fiscal lançada ainda.")
-        else:
-            df_notas_base = pd.DataFrame(notas_atuais)
-            if filial_visao != "Todas" and "filial" in df_notas_base.columns:
-                df_notas_base = df_notas_base[df_notas_base["filial"] == filial_visao]
-
-            busca_nf = st.text_input("Buscar por Nº da Nota, Grupo, Chave, Material ou Fornecedor:", key="visao_busca_nf").strip().lower()
-            datas_nf_parse = pd.to_datetime(df_notas_base.get("data", ""), format="%d/%m/%Y", errors="coerce").dt.date
-            mask_nf = pd.Series(True, index=df_notas_base.index)
-            if data_ini_visao is not None:
-                mask_nf &= datas_nf_parse.isna() | (datas_nf_parse >= data_ini_visao)
-            if data_fim_visao is not None:
-                mask_nf &= datas_nf_parse.isna() | (datas_nf_parse <= data_fim_visao)
-
-            if not df_notas_base.empty:
-                def _bate_nf(row):
-                    if grupo_visao != "Todos":
-                        grupos_row = [
-                            _normalizar_grupo(it_n.get("grupo", ""), nome_item=it_n.get("material_lote", ""), cod_mestre=it_n.get("cod_mestre", ""), forn=it_n.get("forn", ""))
-                            for it_n in row.get("itens", [])
-                        ]
-                        if grupo_visao not in grupos_row and grupo_visao not in str(row.get("grupo", "")):
-                            return False
-                    if not busca_nf:
-                        return True
-                    if (
-                        busca_nf in str(row.get("nota", "")).lower()
-                        or busca_nf in str(row.get("grupo", "")).lower()
-                        or busca_nf in str(row.get("chave_nfe", "")).lower()
-                        or busca_nf in str(row.get("observacao", "")).lower()
-                    ):
-                        return True
-                    for it_n in row.get("itens", []):
-                        if (
-                            busca_nf in str(it_n.get("material_lote", "")).lower()
-                            or busca_nf in str(it_n.get("cod_mestre", "")).lower()
-                            or busca_nf in str(it_n.get("grupo", "")).lower()
-                            or busca_nf in str(it_n.get("forn", "")).lower()
-                        ):
-                            return True
-                    return False
-                mask_nf &= df_notas_base.apply(_bate_nf, axis=1)
-
-            df_notas_filt = df_notas_base[mask_nf]
-            total_un_nf = int(df_notas_filt["total_qtd"].sum()) if not df_notas_filt.empty and "total_qtd" in df_notas_filt.columns else 0
-            st.caption(f"Filial: **{filial_visao}**  |  Notas encontradas: **{len(df_notas_filt)}**  |  Total de unidades recebidas: **{total_un_nf}**")
-
-            if df_notas_filt.empty:
-                st.info("Nenhuma nota fiscal encontrada para os filtros selecionados.")
-            else:
-                cols_resumo_nf = [c for c in ["data", "nota", "filial", "grupo", "qtd_itens", "total_qtd", "chave_nfe", "observacao", "data_hora_registro"] if c in df_notas_filt.columns]
-                df_resumo_nf_exibir = df_notas_filt[cols_resumo_nf].iloc[::-1]
-                st.dataframe(df_resumo_nf_exibir, use_container_width=True, hide_index=True)
-
-                linhas_itens_nf = []
-                for _, r_nf in df_notas_filt.iloc[::-1].iterrows():
-                    for it_n in r_nf.get("itens", []):
-                        venc_it = it_n.get("data_vencimento", "")
-                        _, prazo_it = _status_vencimento(venc_it)
-                        grupo_it = _normalizar_grupo(it_n.get("grupo", ""), nome_item=it_n.get("material_lote", ""), cod_mestre=it_n.get("cod_mestre", ""), forn=it_n.get("forn", ""))
-                        if grupo_visao != "Todos" and grupo_it != grupo_visao:
-                            continue
-                        linhas_itens_nf.append({
-                            "Data": r_nf.get("data", ""),
-                            "Nota": r_nf.get("nota", ""),
-                            "Filial": r_nf.get("filial", ""),
-                            "Grupo": grupo_it,
-                            "Material/Lote": it_n.get("material_lote", ""),
-                            "Cód. Mestre": it_n.get("cod_mestre", ""),
-                            "Forn": it_n.get("forn", ""),
-                            "Qtd": it_n.get("qtd", 0),
-                            "Vencimento": venc_it or "-",
-                            "Prazo": prazo_it
-                        })
-                if linhas_itens_nf:
-                    st.markdown("#### Detalhamento dos Itens das Notas")
-                    df_itens_nf = pd.DataFrame(linhas_itens_nf)
-                    st.dataframe(df_itens_nf, use_container_width=True, hide_index=True)
-                    _renderizar_botoes_exportacao(df_itens_nf, f"notas_fiscais_itens_{_slug_arquivo(filial_visao)}", "exp_nf_itens")
-
-            st.divider()
-            st.markdown("#### 🗑️ Apagar Nota Fiscal e Estornar Estoque")
-            opcoes_nf_indices = list(range(len(notas_atuais)))
-            idx_nf_apagar = st.selectbox(
-                "Selecione a nota para apagar:",
-                options=opcoes_nf_indices[::-1],
-                format_func=lambda i: (
-                    f"NF {notas_atuais[i].get('nota', '-')} | "
-                    f"Data: {notas_atuais[i].get('data', '-')} | "
-                    f"Filial: {notas_atuais[i].get('filial', '-')} | "
-                    f"Qtd: {notas_atuais[i].get('total_qtd', 0)}"
-                ),
-                key="sel_nf_apagar_visao"
-            )
-            obs_apagar_nf = st.text_input(
-                "Motivo para apagar a nota (Opcional):",
-                placeholder="Ex: Nota não chegou na filial / lançamento duplicado",
-                key="obs_apagar_nf_visao"
-            )
-            conf_apagar_nf = st.checkbox(
-                "Confirmo que desejo apagar esta nota e estornar as quantidades dos JSONs no GitHub",
-                key="conf_apagar_nf_visao"
-            )
-            if st.button("🗑️ Apagar Nota e Estornar JSONs", use_container_width=True, key="btn_apagar_nf_visao"):
-                if not conf_apagar_nf:
-                    st.warning("Marque a caixa de confirmação antes de apagar a nota.")
-                else:
-                    ok_ap, msg_ap = estornar_e_excluir_nota_fiscal(int(idx_nf_apagar), observacao_estorno=obs_apagar_nf)
-                    if ok_ap:
-                        st.session_state["msg_estoque_atualizado"] = f"✅ {msg_ap}"
-                    else:
-                        st.session_state["msg_estoque_atualizado"] = f"⚠️ {msg_ap}"
-                    st.rerun()
-
-    with aba_v_saidas:
-        if not saidas_atuais:
-            st.info("Nenhuma saída registrada.")
-        else:
-            df_saidas_visao = pd.DataFrame(saidas_atuais)
-            if filial_visao != "Todas" and "filial" in df_saidas_visao.columns:
-                df_saidas_visao = df_saidas_visao[df_saidas_visao["filial"] == filial_visao]
-
-            opcoes_disp_v = sorted(df_saidas_visao["display"].dropna().unique().tolist()) if "display" in df_saidas_visao.columns else []
-            col_vs1, col_vs2 = st.columns(2)
-            with col_vs1:
-                disp_visao_s = st.selectbox("Filtrar Display (Saídas):", ["Todos"] + opcoes_disp_v, key="visao_disp_saida")
-            with col_vs2:
-                busca_visao_s = st.text_input("Buscar Cliente / Grupo / Cód. Royal / Recibo:", key="visao_busca_saida").strip().lower()
-
-            if disp_visao_s != "Todos" and "display" in df_saidas_visao.columns:
-                df_saidas_visao = df_saidas_visao[df_saidas_visao["display"] == disp_visao_s]
-
-            df_saidas_visao = _filtrar_dataframe_por_periodo(df_saidas_visao, data_ini_visao, data_fim_visao, "data_hora")
-
-            if not df_saidas_visao.empty:
-                if grupo_visao != "Todos" and "grupo" in df_saidas_visao.columns:
-                    df_saidas_visao = df_saidas_visao[df_saidas_visao["grupo"] == grupo_visao]
-                if busca_visao_s:
-                    mask_vs = (
-                        df_saidas_visao.get("codigo_royal", pd.Series("", index=df_saidas_visao.index)).astype(str).str.lower().str.contains(busca_visao_s, na=False)
-                        | df_saidas_visao.get("grupo", pd.Series("", index=df_saidas_visao.index)).astype(str).str.lower().str.contains(busca_visao_s, na=False)
-                        | df_saidas_visao.get("nome_cliente", pd.Series("", index=df_saidas_visao.index)).astype(str).str.lower().str.contains(busca_visao_s, na=False)
-                        | df_saidas_visao.get("codigo_cliente", pd.Series("", index=df_saidas_visao.index)).astype(str).str.lower().str.contains(busca_visao_s, na=False)
-                        | df_saidas_visao.get("id_recibo", pd.Series("", index=df_saidas_visao.index)).astype(str).str.lower().str.contains(busca_visao_s, na=False)
-                    )
-                    df_saidas_visao = df_saidas_visao[mask_vs]
-
-            total_saidas_qtd = int(df_saidas_visao["quantidade"].sum()) if not df_saidas_visao.empty and "quantidade" in df_saidas_visao.columns else 0
-            st.caption(f"Filial: **{filial_visao}**  |  Registros de saída: **{len(df_saidas_visao)}**  |  Total que saiu: **{total_saidas_qtd}**")
-
-            if df_saidas_visao.empty:
-                st.info("Nenhuma saída encontrada para os filtros selecionados.")
-            else:
-                colunas_saidas = [c for c in ["data_hora", "id_recibo", "grupo", "codigo_royal", "display", "quantidade", "filial", "codigo_cliente", "nome_cliente", "observacao"] if c in df_saidas_visao.columns]
-                df_saidas_exibir = df_saidas_visao[colunas_saidas].iloc[::-1]
-                st.dataframe(df_saidas_exibir, use_container_width=True, hide_index=True)
-                _renderizar_botoes_exportacao(df_saidas_exibir, f"saidas_displays_{_slug_arquivo(filial_visao)}", "exp_saidas_visao")
-
-    with aba_v_entradas:
-        if not entradas_atuais:
-            st.info("Nenhuma entrada ou ajuste de estoque registrado ainda.")
-        else:
-            df_entradas_visao = pd.DataFrame(entradas_atuais)
-            if filial_visao != "Todas" and "filial" in df_entradas_visao.columns:
-                df_entradas_visao = df_entradas_visao[df_entradas_visao["filial"] == filial_visao]
-
-            opcoes_disp_e = sorted(df_entradas_visao["display"].dropna().unique().tolist()) if "display" in df_entradas_visao.columns else []
-            col_ve1, col_ve2 = st.columns(2)
-            with col_ve1:
-                disp_visao_e = st.selectbox("Filtrar Display (Entradas):", ["Todos"] + opcoes_disp_e, key="visao_disp_entrada")
-            with col_ve2:
-                busca_visao_e = st.text_input("Buscar Grupo / Cód. Royal / Operação / Obs:", key="visao_busca_entrada").strip().lower()
-
-            if disp_visao_e != "Todos" and "display" in df_entradas_visao.columns:
-                df_entradas_visao = df_entradas_visao[df_entradas_visao["display"] == disp_visao_e]
-
-            df_entradas_visao = _filtrar_dataframe_por_periodo(df_entradas_visao, data_ini_visao, data_fim_visao, "data_hora")
-
-            if not df_entradas_visao.empty:
-                if grupo_visao != "Todos" and "grupo" in df_entradas_visao.columns:
-                    df_entradas_visao = df_entradas_visao[df_entradas_visao["grupo"] == grupo_visao]
-                if busca_visao_e:
-                    mask_ve = (
-                        df_entradas_visao.get("codigo_royal", pd.Series("", index=df_entradas_visao.index)).astype(str).str.lower().str.contains(busca_visao_e, na=False)
-                        | df_entradas_visao.get("grupo", pd.Series("", index=df_entradas_visao.index)).astype(str).str.lower().str.contains(busca_visao_e, na=False)
-                        | df_entradas_visao.get("tipo_operacao", pd.Series("", index=df_entradas_visao.index)).astype(str).str.lower().str.contains(busca_visao_e, na=False)
-                        | df_entradas_visao.get("observacao", pd.Series("", index=df_entradas_visao.index)).astype(str).str.lower().str.contains(busca_visao_e, na=False)
-                    )
-                    df_entradas_visao = df_entradas_visao[mask_ve]
-
-            saldo_liquido_mov = int(df_entradas_visao["diferenca"].sum()) if not df_entradas_visao.empty and "diferenca" in df_entradas_visao.columns else 0
-            st.caption(f"Filial: **{filial_visao}**  |  Movimentações: **{len(df_entradas_visao)}**  |  Variação líquida no período: **{saldo_liquido_mov:+d}**")
-
-            if df_entradas_visao.empty:
-                st.info("Nenhuma entrada ou ajuste encontrado para os filtros selecionados.")
-            else:
-                colunas_entradas = [c for c in ["data_hora", "tipo_operacao", "grupo", "codigo_royal", "display", "filial", "saldo_anterior", "diferenca", "saldo_novo", "observacao"] if c in df_entradas_visao.columns]
-                df_entradas_exibir = df_entradas_visao[colunas_entradas].iloc[::-1]
-                st.dataframe(df_entradas_exibir, use_container_width=True, hide_index=True)
-                _renderizar_botoes_exportacao(df_entradas_exibir, f"entradas_estoque_{_slug_arquivo(filial_visao)}", "exp_entradas_visao")
-
-    if "msg_estoque_atualizado" in st.session_state:
-        alerta_sucesso(st.session_state.pop("msg_estoque_atualizado"))
-
-    st.stop()
-
-# --- TELA PRINCIPAL: EMISSÃO RÁPIDA ---
-if not os.path.exists("logo.png") and not os.path.exists("logo.jpg"):
-    alerta_aviso("⚠️ O logotipo não foi encontrado no sistema. Suba um arquivo com o nome 'logo.png' ou 'logo.jpg' no GitHub para que ele apareça no PDF.")
-
-try:
-    df_clientes = carregar_planilha()
-except FileNotFoundError:
-    alerta_erro("❌ O arquivo de clientes não foi encontrado.")
-    st.stop()
-
-# --- DIAGNÓSTICO E TESTE RÁPIDO DE PERSISTÊNCIA ---
-with st.expander("🧪 Status da Persistência (GitHub) e Leitura dos JSONs"):
-    token_gh, repo_gh, branch_gh = _github_config()
-    col_st1, col_st2 = st.columns([3, 1])
-    with col_st1:
-        st.write("**Sincronização GitHub ativa?**", "✅ Sim" if github_ativo() else "❌ Não")
-        if github_ativo():
-            st.write("**Repositório:**", repo_gh, "| **Branch de dados:**", branch_gh)
-    with col_st2:
-        if st.button("🔄 Sincronizar Agora", use_container_width=True, key="btn_forcar_sync_gh"):
-            _limpar_caches_github()
-            st.rerun()
-
-    aba_t_notas, aba_t_saidas, aba_t_entradas, aba_t_disp, aba_t_preset = st.tabs([
-        "🧾 Notas Fiscais (JSON)",
-        "📤 Saídas (JSON)",
-        "📥 Entradas/Ajustes (JSON)",
-        "📦 Displays (JSON)",
-        "✉️ Presets (JSON)"
-    ])
-
-    with aba_t_notas:
-        st.write("Total de notas em notas_fiscais.json:", len(notas_atuais))
-        st.json(notas_atuais)
-
-    with aba_t_saidas:
-        st.write("Total de registros em saidas_displays.json:", len(saidas_atuais))
-        st.json(saidas_atuais)
-
-    with aba_t_entradas:
-        st.write("Total de registros em entradas_displays.json:", len(entradas_atuais))
-        st.json(entradas_atuais)
-
-    with aba_t_disp:
-        st.json(dados_displays)
-
-    with aba_t_preset:
-        st.json(presets_email)
-
 if "msg_estoque_atualizado" in st.session_state:
     alerta_sucesso(st.session_state.pop("msg_estoque_atualizado"))
 
-# --- ENTRADA DE NOTA FISCAL (NF) COM IMPORTAÇÃO XML, CHAVE, GRUPO E EXCLUSÃO ---
-if "itens_nf_rascunho" not in st.session_state:
-    st.session_state["itens_nf_rascunho"] = []
 
-with st.expander("🧾 Entrada de Nota Fiscal (NF) — Importar XML / Chave / Apagar", expanded="manter_expander_nf" in st.session_state):
-    aba_nf_lancar, aba_nf_apagar = st.tabs(["➕ Lançar / Importar NF", "🗑️ Apagar Nota Lançada"])
+# ==============================================================================
+# ÁREA 1: EMISSÃO DE RECIBO
+# ==============================================================================
+if menu_ativo == "1. Emissão de Recibo":
+    if not os.path.exists("logo.png") and not os.path.exists("logo.jpg"):
+        alerta_aviso("⚠️ O logotipo não foi encontrado no sistema. Suba um arquivo com o nome 'logo.png' ou 'logo.jpg' no GitHub para que ele apareça no PDF.")
+
+    try:
+        df_clientes = carregar_planilha()
+    except FileNotFoundError:
+        alerta_erro("❌ O arquivo de clientes não foi encontrado.")
+        renderizar_rodape()
+        st.stop()
+
+    cliente = None
+    codigo_int = None
+
+    st.subheader("1. Buscar Cliente")
+    tipo_busca = st.radio("Como deseja buscar?", ["Por Código", "Por Nome / Fantasia"], horizontal=True)
+
+    if tipo_busca == "Por Código":
+        codigo_input = st.text_input("Digite o Código do Cliente (Apenas números):", placeholder="Ex: 17129")
+        if codigo_input:
+            if not codigo_input.isdigit():
+                alerta_aviso("⚠️ Digite apenas números no código.")
+            else:
+                codigo_int = int(codigo_input)
+                cliente_linha = df_clientes[df_clientes['CÓDIGO'] == codigo_int]
+                if cliente_linha.empty:
+                    alerta_erro("❌ Cliente não encontrado. Verifique o código.")
+                else:
+                    cliente = cliente_linha.iloc[0]
+
+    elif tipo_busca == "Por Nome / Fantasia":
+        nome_input = st.text_input("Digite parte do Nome ou Fantasia:", placeholder="Ex: PET MANIA")
+        if nome_input:
+            mask = df_clientes['NOME'].astype(str).str.contains(nome_input, case=False, na=False) | \
+                   df_clientes['NOME FANTASIA'].astype(str).str.contains(nome_input, case=False, na=False)
+            resultados = df_clientes[mask]
+            
+            if resultados.empty:
+                alerta_erro("❌ Nenhum cliente encontrado com esse nome.")
+            else:
+                opcoes = ["-- Selecione o cliente na lista --"] + resultados.apply(lambda row: f"{row['CÓDIGO']} - {row['NOME']} ({row['CIDADE']}/{row['UF']})", axis=1).tolist()
+                cliente_selecionado = st.selectbox("Selecione o cliente correto:", opcoes)
+                
+                if cliente_selecionado != "-- Selecione o cliente na lista --":
+                    codigo_int = int(cliente_selecionado.split(" - ")[0])
+                    cliente = df_clientes[df_clientes['CÓDIGO'] == codigo_int].iloc[0]
+
+    if cliente is not None and codigo_int is not None:
+        nome_formatado_cliente = str(cliente["NOME"]).strip()
+        endereco_completo = f"{cliente.get('ENDEREÇO', '-')}, {cliente.get('BAIRRO', '-')} - {cliente.get('CIDADE', '-')} / {cliente.get('UF', '-')}"
+        uf_cliente = str(cliente.get('UF', '')).strip().upper()
+        
+        alerta_sucesso("✅ Cliente Encontrado!")
+        with st.container():
+            st.markdown(f"""
+            **Código:** {codigo_int}  
+            **Nome:** {nome_formatado_cliente}  
+            **Fantasia:** {cliente.get('NOME FANTASIA', '-')}  
+            **UF:** {uf_cliente}  
+            **Endereço Completo:** {endereco_completo}
+            """)
+        st.divider()
+
+        st.subheader("2. Detalhes do Envio")
+        
+        if uf_cliente == 'MG':
+            opcoes_filial = ["Juiz de Fora", "Poços de Caldas"]
+        elif uf_cliente == 'SP':
+            opcoes_filial = ["São João da Boa Vista", "São José do Rio Preto"]
+        else:
+            opcoes_filial = TODAS_FILIAIS
+
+        filial_selecionada = st.selectbox("Selecione a Filial de Faturamento:", opcoes_filial)
+
+        displays_escolhidos = st.multiselect(
+            "Selecione um ou mais materiais para enviar:",
+            options=lista_displays,
+            default=[]
+        )
+
+        itens_solicitados = []
+        for nome_disp in displays_escolhidos:
+            item_obj = obter_item_display(dados_displays, nome_disp) or {}
+            royal_d = str(item_obj.get("codigo_royal", "") or "").strip().upper()
+            grupo_d = _normalizar_grupo(item_obj.get("grupo", ""), nome_item=nome_disp, cod_mestre=royal_d)
+            saldo_d = obter_saldo_display(dados_displays, nome_disp, filial_selecionada)
+            img_d = _resolver_imagem_por_codigo_royal(royal_d, nome_display=nome_disp)
+            venc_d = item_obj.get("data_vencimento", "")
+            _, prazo_d = _status_vencimento(venc_d)
+            info_prazo_txt = f" | Venc: {venc_d} ({prazo_d})" if venc_d else ""
+
+            col_d1, col_d2, col_d3 = st.columns([3, 1, 1])
+            with col_d1:
+                st.markdown(f"**{nome_disp}**  \nGrupo: `{grupo_d}` | Cód. Royal: `{royal_d or '-'}` | Saldo em {filial_selecionada}: **{saldo_d}**{info_prazo_txt}")
+            with col_d2:
+                qtd_item = st.number_input("Qtd:", min_value=1, step=1, value=1, key=f"qtd_{_slug_arquivo(nome_disp)}")
+            with col_d3:
+                if img_d and os.path.exists(img_d):
+                    st.image(img_d, width=70)
+
+            if saldo_d < int(qtd_item):
+                alerta_aviso(f"⚠️ Saldo insuficiente para '{nome_disp}' em {filial_selecionada} (Saldo: {saldo_d} | Qtd: {int(qtd_item)}).")
+
+            itens_solicitados.append({
+                "nome": nome_disp,
+                "codigo_royal": royal_d,
+                "grupo": grupo_d,
+                "quantidade": int(qtd_item),
+                "saldo_atual": saldo_d,
+                "imagem": img_d
+            })
+
+        titulos_disponiveis = [p["titulo"] for p in presets_email]
+        preset_selecionado_titulo = st.selectbox("Preset de Texto do E-mail:", titulos_disponiveis, key="preset_envio_sel")
+        preset_base_texto = next((p["texto"] for p in presets_email if p["titulo"] == preset_selecionado_titulo), "")
+
+        observacao = st.text_input("📝 Observações para a logística (Opcional):", placeholder="Ex: Entregar apenas no período da tarde")
+        
+        modo_envio = st.radio("Selecione o Modo de Envio:", [
+            "🚀 Envio Real (Valendo)",
+            "📢 Teste para a Filial (Para a filial - com aviso de IGNORAR)",
+            "🔒 Teste Fechado (Só para mim - com aviso)"
+        ])
+        
+        emails_filial_base = EMAILS_FILIAIS[filial_selecionada].copy()
+        cc_base = MEUS_EMAILS.copy()
+        if filial_selecionada == "Poços de Caldas":
+            cc_base.append("financeiro@minassal.com.br")
+            
+        if modo_envio == "🔒 Teste Fechado (Só para mim - com aviso)":
+            display_to = MEUS_EMAILS.copy()
+            display_cc = []
+        else:
+            display_to = emails_filial_base
+            display_cc = cc_base
+            
+        st.info(f"**Destinatários Principais (Para):**\n\n{', '.join(display_to)}\n\n**Em Cópia (CC):**\n\n{', '.join(display_cc) if display_cc else 'Nenhuma'}")
+        
+        if st.button("3. Gerar e Enviar E-mail"):
+            if not itens_solicitados:
+                alerta_aviso("⚠️ Selecione pelo menos um material antes de gerar e enviar.")
+            elif "EMAIL_REMETENTE" not in st.secrets or "SENHA_REMETENTE" not in st.secrets:
+                alerta_erro("❌ Credenciais (Secrets) não cadastradas no Streamlit.")
+            else:
+                with st.spinner("Gerando recibo, disparando e-mail e salvando no GitHub..."):
+                    pdf = ReciboPDF()
+                    
+                    pdf.add_page()
+                    agora = agora_br()
+                    data_hora = agora.strftime("%d/%m/%Y %H:%M")
+                    id_recibo = agora.strftime("%y%m%d%H%M%S") 
+                    pdf.criar_via('VIA CLIENTE', cliente, id_recibo, data_hora, filial_selecionada, itens_solicitados)
+                    
+                    pdf.add_page()
+                    pdf.criar_via('VIA MINASSAL', cliente, id_recibo, data_hora, filial_selecionada, itens_solicitados)
+                    
+                    nome_arquivo = f"Recibo_{codigo_int}.pdf"
+                    pdf.output(nome_arquivo)
+
+                    nomes_resumo = ", ".join([f"{it['quantidade']}x {it['nome'].lower()}" for it in itens_solicitados])
+                    assunto = f'Envio de {nomes_resumo} para o cliente "{nome_formatado_cliente} - {endereco_completo}"'
+                    
+                    is_test = modo_envio != "🚀 Envio Real (Valendo)"
+                    
+                    sucesso = enviar_email_gmail(
+                        destinatarios=display_to, 
+                        cc_list=display_cc, 
+                        assunto=assunto, 
+                        nome_cliente=nome_formatado_cliente,
+                        codigo_cliente=codigo_int,
+                        endereco_completo=endereco_completo,
+                        filial=filial_selecionada,
+                        caminho_pdf=nome_arquivo, 
+                        itens_solicitados=itens_solicitados,
+                        preset_texto=preset_base_texto,
+                        observacao=observacao, 
+                        is_test=is_test
+                    )
+
+                    if os.path.exists(nome_arquivo):
+                        try:
+                            os.remove(nome_arquivo)
+                        except OSError:
+                            pass
+                    
+                    if sucesso:
+                        if modo_envio == "🔒 Teste Fechado (Só para mim - com aviso)":
+                            alerta_sucesso("✅ TESTE FECHADO: Recibo gerado e e-mail enviado APENAS para os seus e-mails (saldo não alterado).")
+                        elif modo_envio == "📢 Teste para a Filial (Para a filial - com aviso de IGNORAR)":
+                            alerta_sucesso(f"✅ TESTE PARA A FILIAL: E-mail enviado para ({filial_selecionada}) com o AVISO DE TESTE no assunto e corpo (saldo não alterado).")
+                        else:
+                            ok_persistencia, resumo_saldos = processar_envio_real_em_lote(
+                                itens_solicitados=itens_solicitados,
+                                filial_selecionada=filial_selecionada,
+                                data_hora=data_hora,
+                                id_recibo=id_recibo,
+                                codigo_cliente=codigo_int,
+                                nome_cliente=nome_formatado_cliente,
+                                observacao=observacao
+                            )
+                            if ok_persistencia:
+                                alerta_sucesso(
+                                    f"✅ ENVIO REAL CONCLUÍDO E SALVO NO GITHUB! Saídas registradas para ({filial_selecionada}) — "
+                                    f"{' | '.join(resumo_saldos)}."
+                                )
+                            else:
+                                alerta_aviso(
+                                    f"⚠️ E-mail enviado, mas houve alerta ao salvar no GitHub. Verifique os Secrets e o status acima — "
+                                    f"{' | '.join(resumo_saldos)}."
+                                )
+
+
+# ==============================================================================
+# ÁREA 2: ENTRADA DE NOTA FISCAL (NF)
+# ==============================================================================
+elif menu_ativo == "2. Entrada de Nota Fiscal (NF)":
+    if "itens_nf_rascunho" not in st.session_state:
+        st.session_state["itens_nf_rascunho"] = []
+
+    aba_nf_lancar, aba_nf_apagar = st.tabs(["➕ Lançar / Importar NF", "🗑️ Apagar / Estornar NF"])
 
     with aba_nf_lancar:
-        st.markdown("#### 📄 Importar XML da NF-e (Preenche Nota, Data, Fornecedor e Todos os Itens)")
+        st.markdown("#### 📄 Importar XML da NF-e")
         xml_nf_upload = st.file_uploader("Selecione o arquivo XML da nota fiscal:", type=["xml"], key="nf_xml_upload")
         if xml_nf_upload is not None:
             assinatura_xml = f"{xml_nf_upload.name}_{xml_nf_upload.size}"
@@ -2054,7 +1989,6 @@ with st.expander("🧾 Entrada de Nota Fiscal (NF) — Importar XML / Chave / Ap
                         f"📄 XML importado! NF {dados_xml['numero_nota'] or '-'} com "
                         f"{len(dados_xml['itens'])} item(ns) carregado(s) na grade."
                     )
-                    st.session_state["manter_expander_nf"] = True
                     st.rerun()
 
         st.markdown("#### 🔑 Preenchimento por Chave da NF-e (44 dígitos)")
@@ -2084,7 +2018,6 @@ with st.expander("🧾 Entrada de Nota Fiscal (NF) — Importar XML / Chave / Ap
                     f"Série: {info_chave['serie']} | Competência: {info_chave['competencia']} | "
                     f"Emitente: {info_chave['cnpj_emitente']}. Se tiver o XML, importe acima; senão adicione os itens abaixo."
                 )
-                st.session_state["manter_expander_nf"] = True
                 st.rerun()
 
         st.divider()
@@ -2104,18 +2037,37 @@ with st.expander("🧾 Entrada de Nota Fiscal (NF) — Importar XML / Chave / Ap
         with col_it2:
             cod_mestre_input = st.text_input("Cód. Mestre / Royal:", placeholder="Ex: ROYMMK2952", key="nf_cod_mestre_input")
 
+        # Alerta de nome parecido antes de adicionar
+        parecidos_item_atual = buscar_nomes_parecidos(mat_lote_input, lista_displays) if mat_lote_input.strip() else []
+        nome_final_add = mat_lote_input.strip().upper()
+        if parecidos_item_atual:
+            alerta_aviso(
+                f"⚠️ Encontrei nome(s) parecido(s) já cadastrado(s): <b>{', '.join(parecidos_item_atual)}</b>."
+            )
+            unificar_add = st.checkbox(
+                "Unificar neste item já cadastrado para evitar duplicidade",
+                value=True,
+                key="nf_unificar_parecido_add"
+            )
+            if unificar_add:
+                nome_final_add = st.selectbox(
+                    "Escolha qual item existente unificar:",
+                    parecidos_item_atual,
+                    key="nf_escolha_parecido_add"
+                )
+
         col_grp1, col_grp2 = st.columns([1.5, 1.5])
         with col_grp1:
             grupo_nf_sel = st.selectbox("Grupo / Fabricante:", ["Royal", "Mars", "Outro"], key="nf_grupo_sel")
         with col_grp2:
             if grupo_nf_sel == "Outro":
-                grupo_nf_custom = st.text_input("Digite o Grupo / Fabricante:", placeholder="Ex: NESTLÉ / PREMIER / OUTRO", key="nf_grupo_custom")
+                grupo_nf_custom = st.text_input("Digite o Grupo / Fabricante:", placeholder="Ex: PREMIER / NESTLÉ", key="nf_grupo_custom")
             else:
                 grupo_nf_custom = ""
 
         grupo_nf_definido = _normalizar_grupo(
             grupo_nf_custom if grupo_nf_sel == "Outro" else grupo_nf_sel,
-            nome_item=mat_lote_input,
+            nome_item=nome_final_add,
             cod_mestre=cod_mestre_input,
             forn=st.session_state.get("nf_forn_input", "")
         )
@@ -2132,7 +2084,7 @@ with st.expander("🧾 Entrada de Nota Fiscal (NF) — Importar XML / Chave / Ap
             else:
                 venc_nf_input = None
 
-        if _eh_amostra(mat_lote_input, venc_nf_input):
+        if _eh_amostra(nome_final_add, venc_nf_input):
             _, st_v_nf = _status_vencimento(venc_nf_input)
             st.caption(f"🧪 Identificado como **AMOSTRA** ({st_v_nf}) | Grupo: **{grupo_nf_definido}**.")
         else:
@@ -2141,27 +2093,44 @@ with st.expander("🧾 Entrada de Nota Fiscal (NF) — Importar XML / Chave / Ap
         col_btn_nf1, col_btn_nf2 = st.columns([1.5, 1])
         with col_btn_nf1:
             if st.button("➕ ADD Item na Nota", use_container_width=True, key="btn_add_item_nf"):
-                if not mat_lote_input.strip():
+                if not nome_final_add:
                     st.warning("Informe o Material/Lote antes de adicionar.")
                 else:
                     st.session_state["itens_nf_rascunho"].append({
-                        "material_lote": mat_lote_input.strip().upper(),
+                        "material_lote": nome_final_add,
                         "cod_mestre": cod_mestre_input.strip().upper(),
                         "forn": forn_input.strip().upper(),
                         "grupo": grupo_nf_definido,
                         "qtd": int(qtd_nf_input),
                         "data_vencimento": _formatar_data_br(venc_nf_input)
                     })
-                    st.session_state["manter_expander_nf"] = True
                     st.rerun()
         with col_btn_nf2:
             if st.button("🧹 Limpar Itens", use_container_width=True, key="btn_limpar_itens_nf"):
                 st.session_state["itens_nf_rascunho"] = []
-                st.session_state["manter_expander_nf"] = True
                 st.rerun()
 
         rascunho = st.session_state["itens_nf_rascunho"]
         if rascunho:
+            # Aviso consolidado de nomes parecidos na grade antes de finalizar
+            alertas_grade = []
+            for r_item in rascunho:
+                sug_g = buscar_nomes_parecidos(r_item["material_lote"], lista_displays)
+                if sug_g:
+                    alertas_grade.append(f"**{r_item['material_lote']}** ↔ *{', '.join(sug_g)}*")
+            if alertas_grade:
+                alerta_aviso(
+                    "🔎 Possível nome parecido encontrado entre os itens da nota e o estoque atual:<br>"
+                    + "<br>".join(alertas_grade)
+                )
+                if st.button("🔗 Unificar Automaticamente Itens Parecidos na Grade", use_container_width=True, key="btn_unificar_grade_nf"):
+                    for r_item in rascunho:
+                        sug_g = buscar_nomes_parecidos(r_item["material_lote"], lista_displays)
+                        if sug_g:
+                            r_item["material_lote"] = sug_g[0]
+                    st.session_state["msg_estoque_atualizado"] = "🔗 Itens parecidos da grade unificados com os cadastros existentes!"
+                    st.rerun()
+
             df_rascunho = pd.DataFrame([
                 {
                     "GRUPO": r.get("grupo") or "Geral",
@@ -2183,7 +2152,6 @@ with st.expander("🧾 Entrada de Nota Fiscal (NF) — Importar XML / Chave / Ap
             )
             if st.button("❌ REMOVER Item Selecionado", use_container_width=True, key="btn_remover_item_nf"):
                 st.session_state["itens_nf_rascunho"].pop(int(idx_remover))
-                st.session_state["manter_expander_nf"] = True
                 st.rerun()
         else:
             st.caption("Nenhum item adicionado à nota ainda.")
@@ -2206,7 +2174,6 @@ with st.expander("🧾 Entrada de Nota Fiscal (NF) — Importar XML / Chave / Ap
                 )
                 st.session_state["itens_nf_rascunho"] = []
                 st.session_state["msg_estoque_atualizado"] = ("✅ " if ok_nf else "⚠️ ") + msg_nf
-                st.session_state["manter_expander_nf"] = True
                 st.rerun()
 
     with aba_nf_apagar:
@@ -2227,7 +2194,7 @@ with st.expander("🧾 Entrada de Nota Fiscal (NF) — Importar XML / Chave / Ap
             )
             nota_sel_preview = notas_atuais[int(idx_nf_exp)]
             itens_prev_str = ", ".join([f"{it.get('qtd', 0)}x {it.get('material_lote', '')}" for it in nota_sel_preview.get("itens", [])])
-            st.caption(f"Itens que serão estornados de **{nota_sel_preview.get('filial', '-')}**: {itens_prev_str or '-'}")
+            st.caption(f"Itens que serão estornados **apenas** de **{nota_sel_preview.get('filial', '-')}**: {itens_prev_str or '-'}")
 
             obs_nf_exp_apagar = st.text_input(
                 "Motivo para apagar a nota (Opcional):",
@@ -2235,7 +2202,7 @@ with st.expander("🧾 Entrada de Nota Fiscal (NF) — Importar XML / Chave / Ap
                 key="obs_apagar_nf_exp"
             )
             conf_nf_exp_apagar = st.checkbox(
-                "Confirmo que desejo apagar esta nota e estornar os saldos nos JSONs no GitHub",
+                "Confirmo que desejo apagar esta nota e estornar os saldos apenas nessa filial",
                 key="conf_apagar_nf_exp"
             )
             if st.button("🗑️ Apagar Nota e Estornar Tudo dos JSONs", use_container_width=True, key="btn_apagar_nf_exp"):
@@ -2244,17 +2211,79 @@ with st.expander("🧾 Entrada de Nota Fiscal (NF) — Importar XML / Chave / Ap
                 else:
                     ok_ap_e, msg_ap_e = estornar_e_excluir_nota_fiscal(int(idx_nf_exp), observacao_estorno=obs_nf_exp_apagar)
                     st.session_state["msg_estoque_atualizado"] = ("✅ " if ok_ap_e else "⚠️ ") + msg_ap_e
-                    st.session_state["manter_expander_nf"] = True
                     st.rerun()
 
-# --- CADASTRAR DISPLAY, ATUALIZAR ESTOQUE / FOTO, EXCLUIR E PRESETS DE E-MAIL ---
-with st.expander("📋 Cadastrar Display, Amostra, Estoque, Foto, Exclusão e Presets", expanded="manter_expander_estoque" in st.session_state):
+
+# ==============================================================================
+# ÁREA 3: ESTOQUE, AMOSTRAS E CADASTROS
+# ==============================================================================
+elif menu_ativo == "3. Estoque, Amostras e Cadastros":
+    col_vf1, col_vf2 = st.columns([2, 2])
+    with col_vf1:
+        filial_visao = st.selectbox("Filial:", ["Todas"] + TODAS_FILIAIS, key="visao_filial_sel")
+    with col_vf2:
+        grupo_visao = st.selectbox("Grupo / Fabricante:", ["Todos"] + grupos_cadastrados, key="visao_grupo_sel")
+
+    ocultar_zerados = st.checkbox("Ocultar itens com Saldo Atual = 0", value=True, key="ocultar_zerados_est")
+
+    st.markdown("### ⏳ Amostras e Dias para Vencimento")
+    if not amostras_monitoradas:
+        st.info("Nenhuma amostra (iniciando com AM ou com data de vencimento) cadastrada ainda.")
+    else:
+        amostras_exibir = [
+            a for a in amostras_monitoradas
+            if (not ocultar_zerados or int(a.get("Saldo Total", 0)) > 0)
+            and (grupo_visao == "Todos" or a.get("Grupo") == grupo_visao)
+        ]
+        if not amostras_exibir:
+            st.info("Nenhuma amostra encontrada para o filtro atual.")
+        else:
+            df_am_visao = pd.DataFrame([{k: v for k, v in a.items() if k != "_dias"} for a in amostras_exibir])
+            st.dataframe(df_am_visao, use_container_width=True, hide_index=True)
+
+    st.divider()
+    st.markdown("### 📦 Estoque Atual por Filial")
+    linhas_estoque = []
+    filiais_alvo = TODAS_FILIAIS if filial_visao == "Todas" else [filial_visao]
+    for item in dados_displays:
+        saldos = item.get("saldos_por_filial", {})
+        venc_i = item.get("data_vencimento", "")
+        grupo_i = _normalizar_grupo(item.get("grupo", ""), nome_item=item.get("nome", ""), cod_mestre=item.get("codigo_royal", ""))
+        if grupo_visao != "Todos" and grupo_i != grupo_visao:
+            continue
+        _, status_v = _status_vencimento(venc_i)
+        for fl in filiais_alvo:
+            saldo_fl_val = int(saldos.get(fl, 0))
+            if ocultar_zerados and saldo_fl_val == 0:
+                continue
+            linhas_estoque.append({
+                "Grupo": grupo_i,
+                "Código Royal": item.get("codigo_royal", ""),
+                "Display": item.get("nome", ""),
+                "Tipo": "Amostra" if _eh_amostra(item.get("nome", ""), venc_i, bool(item.get("eh_amostra", False))) else "Material",
+                "Vencimento": venc_i or "-",
+                "Prazo": status_v,
+                "Filial": fl,
+                "Saldo Atual": saldo_fl_val
+            })
+
+    df_est_visao = pd.DataFrame(linhas_estoque)
+    total_estoque_visao = int(df_est_visao["Saldo Atual"].sum()) if not df_est_visao.empty else 0
+    st.caption(f"Filial: **{filial_visao}**  |  Grupo: **{grupo_visao}**  |  Linhas: **{len(df_est_visao)}**  |  Total: **{total_estoque_visao}**")
+    if df_est_visao.empty:
+        st.info("Nenhum item encontrado para o filtro atual.")
+    else:
+        st.dataframe(df_est_visao, use_container_width=True, hide_index=True)
+        _renderizar_botoes_exportacao(df_est_visao, f"estoque_atual_{_slug_arquivo(filial_visao)}", "exp_est_visao")
+
+    st.divider()
+    st.markdown("### 🛠️ Gerenciar Itens, Saldos, Fotos e Presets")
     aba_cad, aba_inc_lote, aba_est, aba_del_disp, aba_preset = st.tabs([
-        "➕ Novo / Salvar Display",
-        "📥 Incluir Saldo por Filial",
+        "➕ Novo / Salvar",
+        "📥 Saldo por Filial",
         "🔄 Estoque e Foto",
-        "🗑️ Excluir Display",
-        "✉️ Presets de E-mail"
+        "🗑️ Excluir / Zerados",
+        "✉️ Presets E-mail"
     ])
 
     with aba_cad:
@@ -2294,8 +2323,7 @@ with st.expander("📋 Cadastrar Display, Amostra, Estoque, Foto, Exclusão e Pr
         else:
             st.caption(f"🏷️ Grupo: **{grupo_cad_final}**.")
 
-        obs_cad = st.text_input("Observação da entrada/cadastro (Opcional):", placeholder="Ex: Recebimento inicial / NF 1234", key="obs_cad_json")
-        st.caption("A imagem será salva no GitHub e vinculada pelo Código Royal (ex.: `ROYMMK1234.png`) ou pelo nome do display.")
+        obs_cad = st.text_input("Observação (Opcional):", placeholder="Ex: Recebimento inicial", key="obs_cad_json")
         foto_cad = st.file_uploader("Upload de foto:", type=["png", "jpg", "jpeg"], key="foto_cad_json")
 
         if st.button("💾 Salvar no displays.json", use_container_width=True):
@@ -2313,11 +2341,7 @@ with st.expander("📋 Cadastrar Display, Amostra, Estoque, Foto, Exclusão e Pr
                     grupo=grupo_cad_final
                 )
                 sufixo_gh = " e sincronizado no GitHub!" if ok_gh and github_ativo() else "!"
-                if status == "criado":
-                    st.session_state["msg_estoque_atualizado"] = f"✅ Display cadastrado em {filial_cadastro} com saldo {int(saldo_cadastro)}{sufixo_gh}"
-                else:
-                    st.session_state["msg_estoque_atualizado"] = f"✅ Display atualizado em {filial_cadastro} com saldo {int(saldo_cadastro)}{sufixo_gh}"
-                st.session_state["manter_expander_estoque"] = True
+                st.session_state["msg_estoque_atualizado"] = f"✅ Display {'cadastrado' if status == 'criado' else 'atualizado'} em {filial_cadastro} com saldo {int(saldo_cadastro)}{sufixo_gh}"
                 st.rerun()
             else:
                 st.warning("Digite o nome do material/display.")
@@ -2326,20 +2350,20 @@ with st.expander("📋 Cadastrar Display, Amostra, Estoque, Foto, Exclusão e Pr
         if not lista_displays:
             st.info("Nenhum display cadastrado ainda.")
         else:
-            disp_lote = st.selectbox("Escolha o display para incluir saldo:", lista_displays, key="disp_lote_sel")
+            disp_lote = st.selectbox("Escolha o display para incluir/ajustar saldo por filial:", lista_displays, key="disp_lote_sel")
             modo_lote = st.radio(
-                "Operação para os valores preenchidos:",
+                "Operação para as filiais preenchidas:",
                 ["Somar saldo (+)", "Definir saldo exato (=)"],
                 horizontal=True,
                 key="modo_lote_radio"
             )
-            st.caption("Deixe em branco e pressione Tab/Enter em uma filial para desconsiderá-la.")
+            st.caption("Preencha apenas a filial desejada (ou todas) e deixe as demais em branco para não alterar.")
 
             item_lote = obter_item_display(dados_displays, disp_lote) or {}
             saldos_atuais_lote = item_lote.get("saldos_por_filial", {})
             venc_lote = item_lote.get("data_vencimento", "")
             grupo_lote = _normalizar_grupo(item_lote.get("grupo", ""), nome_item=disp_lote, cod_mestre=item_lote.get("codigo_royal", ""))
-            st.caption(f"🏷️ Grupo atual: **{grupo_lote}**")
+            st.caption(f"🏷️ Grupo: **{grupo_lote}**")
             if _eh_amostra(disp_lote, venc_lote, bool(item_lote.get("eh_amostra", False))):
                 _, st_v_lote = _status_vencimento(venc_lote)
                 st.caption(f"🧪 Amostra — Vencimento: `{venc_lote or '-'}` ({st_v_lote})")
@@ -2349,21 +2373,20 @@ with st.expander("📋 Cadastrar Display, Amostra, Estoque, Foto, Exclusão e Pr
                 atual_fl = int(saldos_atuais_lote.get(fl, 0))
                 txt_val = st.text_input(
                     f"{fl} (Saldo atual: {atual_fl})",
-                    placeholder="Em branco = desconsiderar",
+                    placeholder="Em branco = não alterar",
                     key=f"inc_saldo_{_slug_arquivo(disp_lote)}_{_slug_arquivo(fl)}"
                 )
                 entradas_filiais[fl] = _parse_valor_opcional_enter(txt_val)
 
-            obs_lote = st.text_input("Observação da movimentação em lote (Opcional):", placeholder="Ex: Reposição semanal / Inventário", key="obs_lote_json")
+            obs_lote = st.text_input("Observação (Opcional):", placeholder="Ex: Complemento em filial específica", key="obs_lote_json")
 
-            if st.button("📥 Incluir Saldo", use_container_width=True, key="btn_incluir_saldo_lote"):
+            if st.button("📥 Salvar Saldos nas Filiais", use_container_width=True, key="btn_incluir_saldo_lote"):
                 modo_op = "somar" if modo_lote.startswith("Somar") else "definir"
                 ok, resumo_alt = atualizar_saldos_multiplas_filiais(disp_lote, entradas_filiais, modo=modo_op, observacao=obs_lote)
                 if ok and resumo_alt:
                     st.session_state["msg_estoque_atualizado"] = f"✅ Saldos atualizados para '{disp_lote}': " + " | ".join(resumo_alt)
                 elif ok:
-                    st.session_state["msg_estoque_atualizado"] = f"ℹ️ Nenhuma filial alterada para '{disp_lote}' (todas deixadas em branco/zero)."
-                st.session_state["manter_expander_estoque"] = True
+                    st.session_state["msg_estoque_atualizado"] = f"ℹ️ Nenhuma filial alterada para '{disp_lote}'."
                 st.rerun()
 
     with aba_est:
@@ -2441,7 +2464,7 @@ with st.expander("📋 Cadastrar Display, Amostra, Estoque, Foto, Exclusão e Pr
                 novo_saldo_previsto = st.number_input("Novo saldo exato:", min_value=0, step=1, value=saldo_atual_est, key="novo_saldo_exato_est")
                 label_op_est = "Ajuste de Saldo Exato (=)"
 
-            obs_est = st.text_input("Observação da entrada/ajuste (Opcional):", placeholder="Ex: Recebimento Royal / Contagem física", key="obs_est_json")
+            obs_est = st.text_input("Observação (Opcional):", placeholder="Ex: Recebimento / contagem", key="obs_est_json")
             st.caption(f"Prévia após salvar: **{saldo_atual_est}** → **{int(novo_saldo_previsto)}** em **{filial_est}**")
 
             confirmar_ajuste = st.checkbox("Confirmo a atualização no displays.json", key="conf_ajuste_est")
@@ -2466,31 +2489,45 @@ with st.expander("📋 Cadastrar Display, Amostra, Estoque, Foto, Exclusão e Pr
                             f"✅ Atualizado! '{disp_existente}' em {filial_est}: "
                             f"{saldo_atual_est} → {int(novo_saldo_previsto)}."
                         )
-                    st.session_state["manter_expander_estoque"] = True
                     st.rerun()
 
     with aba_del_disp:
+        st.markdown("#### Apagar Display ou Amostra Específica")
         if not lista_displays:
             st.info("Nenhum display ou amostra cadastrado para excluir.")
         else:
-            disp_excluir = st.selectbox("Escolha o display ou amostra para apagar:", lista_displays, key="disp_del_sel")
+            disp_excluir = st.selectbox("Escolha o item para apagar:", lista_displays, key="disp_del_sel")
             item_del = obter_item_display(dados_displays, disp_excluir) or {}
             saldos_del = item_del.get("saldos_por_filial", {})
             resumo_del_str = ", ".join([f"{fl}: {int(saldos_del.get(fl, 0))}" for fl in TODAS_FILIAIS])
             st.caption(f"Cód. Royal: `{item_del.get('codigo_royal', '-') or '-'}` | Saldos: {resumo_del_str}")
 
             obs_del = st.text_input("Motivo da exclusão (Opcional):", placeholder="Ex: Cadastro duplicado / amostra encerrada", key="obs_del_json")
-            confirmar_del = st.checkbox("Confirmo que desejo excluir permanentemente este item do cadastro", key="conf_del_disp")
+            confirmar_del = st.checkbox("Confirmo excluir permanentemente este item", key="conf_del_disp")
 
-            if st.button("🗑️ Apagar Display / Amostra", use_container_width=True, key="btn_apagar_disp"):
+            if st.button("🗑️ Apagar Item Selecionado", use_container_width=True, key="btn_apagar_disp"):
                 if not confirmar_del:
                     st.warning("Marque a caixa de confirmação antes de apagar.")
                 else:
                     ok_del, _ = excluir_display_json(disp_excluir, observacao=obs_del)
                     if ok_del:
                         st.session_state["msg_estoque_atualizado"] = f"🗑️ Item '{disp_excluir}' removido e salvo no GitHub!"
-                    st.session_state["manter_expander_estoque"] = True
                     st.rerun()
+
+        st.divider()
+        st.markdown("#### Limpar Itens Zerados em Todas as Filiais")
+        st.caption("Remove do `displays.json` apenas os itens com saldo 0 em todas as filiais (histórico de entradas/saídas/notas permanece salvo).")
+        conf_limpa_zero = st.checkbox("Confirmo remover itens com saldo 0 em todas as filiais", key="conf_limpa_zero_est")
+        if st.button("🧹 Remover Itens Zerados do Cadastro", use_container_width=True, key="btn_limpa_zero_est"):
+            if not conf_limpa_zero:
+                st.warning("Marque a caixa de confirmação antes de limpar.")
+            else:
+                ok_lz, rem_lz = limpar_itens_totalmente_zerados()
+                if ok_lz and rem_lz:
+                    st.session_state["msg_estoque_atualizado"] = f"🧹 Removidos {len(rem_lz)} item(ns) zerado(s): {', '.join(rem_lz[:6])}"
+                elif ok_lz:
+                    st.session_state["msg_estoque_atualizado"] = "ℹ️ Nenhum item estava zerado em todas as filiais."
+                st.rerun()
 
     with aba_preset:
         st.caption("Variáveis disponíveis: `{codigo}`, `{cliente}`, `{endereco}`, `{filial}`, `{itens}`, `{observacao}`")
@@ -2521,321 +2558,234 @@ with st.expander("📋 Cadastrar Display, Amostra, Estoque, Foto, Exclusão e Pr
                 status_p, ok_p = upsert_preset_json(titulo_preset_input, texto_preset_input)
                 if ok_p:
                     st.session_state["msg_estoque_atualizado"] = f"✅ Preset '{titulo_preset_input.strip()}' {status_p} e salvo!"
-                st.session_state["manter_expander_estoque"] = True
                 st.rerun()
             else:
                 st.warning("Preencha o título e o texto do preset.")
 
-if "manter_expander_estoque" in st.session_state:
-    del st.session_state["manter_expander_estoque"]
 
-if "manter_expander_nf" in st.session_state:
-    del st.session_state["manter_expander_nf"]
+# ==============================================================================
+# ÁREA 4: HISTÓRICOS E RELATÓRIOS
+# ==============================================================================
+elif menu_ativo == "4. Históricos e Relatórios":
+    col_hf1, col_hf2, col_hf3 = st.columns([2, 1, 1])
+    with col_hf1:
+        filtro_hist_filial = st.selectbox("Filial:", ["Todas"] + TODAS_FILIAIS, key="hist_filial_sel")
+    with col_hf2:
+        filtro_hist_dt_ini = st.date_input("Data Inicial:", value=None, format="DD/MM/YYYY", key="hist_dt_ini")
+    with col_hf3:
+        filtro_hist_dt_fim = st.date_input("Data Final:", value=None, format="DD/MM/YYYY", key="hist_dt_fim")
 
-# --- CONSULTA RÁPIDA DE AMOSTRAS, SAÍDAS E ENTRADAS (COM FILTRO POR DATA E EXPORTAÇÃO) ---
-with st.expander("📊 Consultar Amostras, Saídas e Entradas (Por Data / Filial)"):
-    aba_hist_am, aba_hist_saidas, aba_hist_entradas = st.tabs([
-        "⏳ Amostras / Vencimentos",
-        "📤 Histórico de Saídas",
-        "📥 Histórico de Entradas / Ajustes"
+    filtro_hist_grupo = st.selectbox("Grupo / Fabricante:", ["Todos"] + grupos_cadastrados, key="hist_grupo_sel")
+
+    aba_h_saidas, aba_h_entradas, aba_h_notas = st.tabs([
+        "📤 Saídas",
+        "📥 Entradas e Ajustes",
+        "🧾 Notas Fiscais Recebidas"
     ])
 
-    with aba_hist_am:
-        if not amostras_monitoradas:
-            st.info("Nenhuma amostra registrada ainda.")
-        else:
-            df_h_am = pd.DataFrame([{k: v for k, v in a.items() if k != "_dias"} for a in amostras_monitoradas])
-            st.dataframe(df_h_am, use_container_width=True, hide_index=True)
-
-    with aba_hist_saidas:
+    with aba_h_saidas:
         if not saidas_atuais:
-            st.info("Nenhuma saída real registrada ainda.")
+            st.info("Nenhuma saída registrada ainda.")
         else:
-            df_saidas = pd.DataFrame(saidas_atuais)
+            df_s = pd.DataFrame(saidas_atuais)
+            if filtro_hist_filial != "Todas" and "filial" in df_s.columns:
+                df_s = df_s[df_s["filial"] == filtro_hist_filial]
 
-            f1, f2 = st.columns(2)
-            with f1:
-                filtro_filial = st.selectbox("Filtrar por Filial:", ["Todas"] + TODAS_FILIAIS, key="filtro_saida_filial")
-            with f2:
-                opcoes_disp_saida = sorted(df_saidas["display"].dropna().unique().tolist()) if "display" in df_saidas.columns else []
-                filtro_display = st.selectbox("Filtrar por Display:", ["Todos"] + opcoes_disp_saida, key="filtro_saida_display")
+            opcoes_disp_hs = sorted(df_s["display"].dropna().unique().tolist()) if "display" in df_s.columns else []
+            col_hs1, col_hs2 = st.columns(2)
+            with col_hs1:
+                disp_hs = st.selectbox("Display:", ["Todos"] + opcoes_disp_hs, key="hist_disp_saida")
+            with col_hs2:
+                busca_hs = st.text_input("Buscar Cliente / Cód. Royal / Recibo:", key="hist_busca_saida").strip().lower()
 
-            d1, d2 = st.columns(2)
-            with d1:
-                filtro_saida_dt_ini = st.date_input("Data Inicial:", value=None, format="DD/MM/YYYY", key="filtro_saida_dt_ini")
-            with d2:
-                filtro_saida_dt_fim = st.date_input("Data Final:", value=None, format="DD/MM/YYYY", key="filtro_saida_dt_fim")
+            if disp_hs != "Todos" and "display" in df_s.columns:
+                df_s = df_s[df_s["display"] == disp_hs]
+            df_s = _filtrar_dataframe_por_periodo(df_s, filtro_hist_dt_ini, filtro_hist_dt_fim, "data_hora")
 
-            busca_texto = st.text_input("Buscar por Cód. Royal, Cliente ou ID do Recibo:", placeholder="Ex: 17129 ou PET MANIA", key="busca_saida_texto").strip().lower()
+            if not df_s.empty:
+                if filtro_hist_grupo != "Todos":
+                    mask_gs = df_s.apply(
+                        lambda r: _normalizar_grupo(r.get("grupo", ""), nome_item=r.get("display", ""), cod_mestre=r.get("codigo_royal", "")) == filtro_hist_grupo,
+                        axis=1
+                    )
+                    df_s = df_s[mask_gs]
+                if busca_hs:
+                    mask_bs = (
+                        df_s.get("codigo_royal", pd.Series("", index=df_s.index)).astype(str).str.lower().str.contains(busca_hs, na=False)
+                        | df_s.get("nome_cliente", pd.Series("", index=df_s.index)).astype(str).str.lower().str.contains(busca_hs, na=False)
+                        | df_s.get("codigo_cliente", pd.Series("", index=df_s.index)).astype(str).str.lower().str.contains(busca_hs, na=False)
+                        | df_s.get("id_recibo", pd.Series("", index=df_s.index)).astype(str).str.lower().str.contains(busca_hs, na=False)
+                    )
+                    df_s = df_s[mask_bs]
 
-            df_filtrado = df_saidas.copy()
-            if filtro_filial != "Todas" and "filial" in df_filtrado.columns:
-                df_filtrado = df_filtrado[df_filtrado["filial"] == filtro_filial]
-            if filtro_display != "Todos" and "display" in df_filtrado.columns:
-                df_filtrado = df_filtrado[df_filtrado["display"] == filtro_display]
+            total_s_qtd = int(df_s["quantidade"].sum()) if not df_s.empty and "quantidade" in df_s.columns else 0
+            st.caption(f"Registros: **{len(df_s)}**  |  Total que saiu: **{total_s_qtd}**")
+            if df_s.empty:
+                st.info("Nenhuma saída encontrada para o filtro selecionado.")
+            else:
+                cols_s = [c for c in ["data_hora", "id_recibo", "grupo", "codigo_royal", "display", "quantidade", "filial", "codigo_cliente", "nome_cliente", "observacao"] if c in df_s.columns]
+                df_s_ex = df_s[cols_s].iloc[::-1]
+                st.dataframe(df_s_ex, use_container_width=True, hide_index=True)
+                _renderizar_botoes_exportacao(df_s_ex, f"historico_saidas_{_slug_arquivo(filtro_hist_filial)}", "exp_h_saidas")
 
-            df_filtrado = _filtrar_dataframe_por_periodo(df_filtrado, filtro_saida_dt_ini, filtro_saida_dt_fim, "data_hora")
-
-            if busca_texto and not df_filtrado.empty:
-                mask_s = (
-                    df_filtrado.get("codigo_royal", pd.Series("", index=df_filtrado.index)).astype(str).str.lower().str.contains(busca_texto, na=False)
-                    | df_filtrado.get("nome_cliente", pd.Series("", index=df_filtrado.index)).astype(str).str.lower().str.contains(busca_texto, na=False)
-                    | df_filtrado.get("codigo_cliente", pd.Series("", index=df_filtrado.index)).astype(str).str.lower().str.contains(busca_texto, na=False)
-                    | df_filtrado.get("id_recibo", pd.Series("", index=df_filtrado.index)).astype(str).str.lower().str.contains(busca_texto, na=False)
-                )
-                df_filtrado = df_filtrado[mask_s]
-
-            total_qtd_saiu = int(df_filtrado["quantidade"].sum()) if not df_filtrado.empty and "quantidade" in df_filtrado.columns else 0
-            st.caption(f"Registros encontrados: **{len(df_filtrado)}**  |  Total de unidades que saíram: **{total_qtd_saiu}**")
-
-            colunas_exibir = [c for c in ["data_hora", "id_recibo", "grupo", "codigo_royal", "display", "quantidade", "filial", "codigo_cliente", "nome_cliente", "observacao"] if c in df_filtrado.columns]
-            df_saida_final = df_filtrado[colunas_exibir].iloc[::-1] if colunas_exibir else df_filtrado.iloc[::-1]
-            st.dataframe(df_saida_final, use_container_width=True, hide_index=True)
-            _renderizar_botoes_exportacao(df_saida_final, "historico_saidas_displays", "exp_hist_saidas")
-
-    with aba_hist_entradas:
+    with aba_h_entradas:
         if not entradas_atuais:
             st.info("Nenhuma entrada ou ajuste registrado ainda.")
         else:
-            df_entradas = pd.DataFrame(entradas_atuais)
+            df_e = pd.DataFrame(entradas_atuais)
+            if filtro_hist_filial != "Todas" and "filial" in df_e.columns:
+                df_e = df_e[df_e["filial"] == filtro_hist_filial]
 
-            fe1, fe2 = st.columns(2)
-            with fe1:
-                filtro_ent_filial = st.selectbox("Filtrar por Filial:", ["Todas"] + TODAS_FILIAIS, key="filtro_ent_filial")
-            with fe2:
-                opcoes_disp_ent = sorted(df_entradas["display"].dropna().unique().tolist()) if "display" in df_entradas.columns else []
-                filtro_ent_display = st.selectbox("Filtrar por Display:", ["Todos"] + opcoes_disp_ent, key="filtro_ent_display")
+            opcoes_disp_he = sorted(df_e["display"].dropna().unique().tolist()) if "display" in df_e.columns else []
+            col_he1, col_he2 = st.columns(2)
+            with col_he1:
+                disp_he = st.selectbox("Display:", ["Todos"] + opcoes_disp_he, key="hist_disp_entrada")
+            with col_he2:
+                busca_he = st.text_input("Buscar Cód. Royal / Operação / Obs:", key="hist_busca_entrada").strip().lower()
 
-            de1, de2 = st.columns(2)
-            with de1:
-                filtro_ent_dt_ini = st.date_input("Data Inicial:", value=None, format="DD/MM/YYYY", key="filtro_ent_dt_ini")
-            with de2:
-                filtro_ent_dt_fim = st.date_input("Data Final:", value=None, format="DD/MM/YYYY", key="filtro_ent_dt_fim")
+            if disp_he != "Todos" and "display" in df_e.columns:
+                df_e = df_e[df_e["display"] == disp_he]
+            df_e = _filtrar_dataframe_por_periodo(df_e, filtro_hist_dt_ini, filtro_hist_dt_fim, "data_hora")
 
-            busca_ent_texto = st.text_input("Buscar por Cód. Royal, Tipo ou Observação:", placeholder="Ex: ROYMMK2952 ou NF", key="busca_ent_texto").strip().lower()
+            if not df_e.empty:
+                if filtro_hist_grupo != "Todos":
+                    mask_ge = df_e.apply(
+                        lambda r: _normalizar_grupo(r.get("grupo", ""), nome_item=r.get("display", ""), cod_mestre=r.get("codigo_royal", "")) == filtro_hist_grupo,
+                        axis=1
+                    )
+                    df_e = df_e[mask_ge]
+                if busca_he:
+                    mask_be = (
+                        df_e.get("codigo_royal", pd.Series("", index=df_e.index)).astype(str).str.lower().str.contains(busca_he, na=False)
+                        | df_e.get("tipo_operacao", pd.Series("", index=df_e.index)).astype(str).str.lower().str.contains(busca_he, na=False)
+                        | df_e.get("observacao", pd.Series("", index=df_e.index)).astype(str).str.lower().str.contains(busca_he, na=False)
+                    )
+                    df_e = df_e[mask_be]
 
-            df_ent_filtrado = df_entradas.copy()
-            if filtro_ent_filial != "Todas" and "filial" in df_ent_filtrado.columns:
-                df_ent_filtrado = df_ent_filtrado[df_ent_filtrado["filial"] == filtro_ent_filial]
-            if filtro_ent_display != "Todos" and "display" in df_ent_filtrado.columns:
-                df_ent_filtrado = df_ent_filtrado[df_ent_filtrado["display"] == filtro_ent_display]
-
-            df_ent_filtrado = _filtrar_dataframe_por_periodo(df_ent_filtrado, filtro_ent_dt_ini, filtro_ent_dt_fim, "data_hora")
-
-            if busca_ent_texto and not df_ent_filtrado.empty:
-                mask_e = (
-                    df_ent_filtrado.get("codigo_royal", pd.Series("", index=df_ent_filtrado.index)).astype(str).str.lower().str.contains(busca_ent_texto, na=False)
-                    | df_ent_filtrado.get("tipo_operacao", pd.Series("", index=df_ent_filtrado.index)).astype(str).str.lower().str.contains(busca_ent_texto, na=False)
-                    | df_ent_filtrado.get("observacao", pd.Series("", index=df_ent_filtrado.index)).astype(str).str.lower().str.contains(busca_ent_texto, na=False)
-                )
-                df_ent_filtrado = df_ent_filtrado[mask_e]
-
-            var_liquida = int(df_ent_filtrado["diferenca"].sum()) if not df_ent_filtrado.empty and "diferenca" in df_ent_filtrado.columns else 0
-            st.caption(f"Registros encontrados: **{len(df_ent_filtrado)}**  |  Variação líquida de saldo: **{var_liquida:+d}**")
-
-            colunas_ent_exibir = [c for c in ["data_hora", "tipo_operacao", "grupo", "codigo_royal", "display", "filial", "saldo_anterior", "diferenca", "saldo_novo", "observacao"] if c in df_ent_filtrado.columns]
-            df_ent_final = df_ent_filtrado[colunas_ent_exibir].iloc[::-1] if colunas_ent_exibir else df_ent_filtrado.iloc[::-1]
-            st.dataframe(df_ent_final, use_container_width=True, hide_index=True)
-            _renderizar_botoes_exportacao(df_ent_final, "historico_entradas_displays", "exp_hist_entradas")
-
-# --- SISTEMA DE BUSCA ---
-cliente = None
-codigo_int = None
-
-st.subheader("1. Buscar Cliente")
-tipo_busca = st.radio("Como deseja buscar?", ["Por Código", "Por Nome / Fantasia"], horizontal=True)
-
-if tipo_busca == "Por Código":
-    codigo_input = st.text_input("Digite o Código do Cliente (Apenas números):", placeholder="Ex: 17129")
-    if codigo_input:
-        if not codigo_input.isdigit():
-            alerta_aviso("⚠️ Digite apenas números no código.")
-        else:
-            codigo_int = int(codigo_input)
-            cliente_linha = df_clientes[df_clientes['CÓDIGO'] == codigo_int]
-            if cliente_linha.empty:
-                alerta_erro("❌ Cliente não encontrado. Verifique o código.")
+            var_liq = int(df_e["diferenca"].sum()) if not df_e.empty and "diferenca" in df_e.columns else 0
+            st.caption(f"Registros: **{len(df_e)}**  |  Variação líquida: **{var_liq:+d}**")
+            if df_e.empty:
+                st.info("Nenhuma entrada ou ajuste encontrado para o filtro selecionado.")
             else:
-                cliente = cliente_linha.iloc[0]
+                cols_e = [c for c in ["data_hora", "tipo_operacao", "grupo", "codigo_royal", "display", "filial", "saldo_anterior", "diferenca", "saldo_novo", "observacao"] if c in df_e.columns]
+                df_e_ex = df_e[cols_e].iloc[::-1]
+                st.dataframe(df_e_ex, use_container_width=True, hide_index=True)
+                _renderizar_botoes_exportacao(df_e_ex, f"historico_entradas_{_slug_arquivo(filtro_hist_filial)}", "exp_h_entradas")
 
-elif tipo_busca == "Por Nome / Fantasia":
-    nome_input = st.text_input("Digite parte do Nome ou Fantasia:", placeholder="Ex: PET MANIA")
-    if nome_input:
-        mask = df_clientes['NOME'].astype(str).str.contains(nome_input, case=False, na=False) | \
-               df_clientes['NOME FANTASIA'].astype(str).str.contains(nome_input, case=False, na=False)
-        resultados = df_clientes[mask]
-        
-        if resultados.empty:
-            alerta_erro("❌ Nenhum cliente encontrado com esse nome.")
+    with aba_h_notas:
+        if not notas_atuais:
+            st.info("Nenhuma nota fiscal lançada ainda.")
         else:
-            opcoes = ["-- Selecione o cliente na lista --"] + resultados.apply(lambda row: f"{row['CÓDIGO']} - {row['NOME']} ({row['CIDADE']}/{row['UF']})", axis=1).tolist()
-            cliente_selecionado = st.selectbox("Selecione o cliente correto:", opcoes)
-            
-            if cliente_selecionado != "-- Selecione o cliente na lista --":
-                codigo_int = int(cliente_selecionado.split(" - ")[0])
-                cliente = df_clientes[df_clientes['CÓDIGO'] == codigo_int].iloc[0]
+            df_n = pd.DataFrame(notas_atuais)
+            if filtro_hist_filial != "Todas" and "filial" in df_n.columns:
+                df_n = df_n[df_n["filial"] == filtro_hist_filial]
 
-# --- PROCESSAMENTO APÓS ENCONTRAR O CLIENTE ---
-if cliente is not None and codigo_int is not None:
-    nome_formatado_cliente = str(cliente["NOME"]).strip()
-    endereco_completo = f"{cliente.get('ENDEREÇO', '-')}, {cliente.get('BAIRRO', '-')} - {cliente.get('CIDADE', '-')} / {cliente.get('UF', '-')}"
-    uf_cliente = str(cliente.get('UF', '')).strip().upper()
-    
-    alerta_sucesso("✅ Cliente Encontrado!")
-    with st.container():
-        st.markdown(f"""
-        **Código:** {codigo_int}  
-        **Nome:** {nome_formatado_cliente}  
-        **Fantasia:** {cliente.get('NOME FANTASIA', '-')}  
-        **UF:** {uf_cliente}  
-        **Endereço Completo:** {endereco_completo}
-        """)
-    st.divider()
+            busca_hn = st.text_input("Buscar Nº da Nota / Material / Fornecedor:", key="hist_busca_nota").strip().lower()
+            dt_n_p = pd.to_datetime(df_n.get("data", ""), format="%d/%m/%Y", errors="coerce").dt.date
+            mask_hn = pd.Series(True, index=df_n.index)
+            if filtro_hist_dt_ini is not None:
+                mask_hn &= dt_n_p.isna() | (dt_n_p >= filtro_hist_dt_ini)
+            if filtro_hist_dt_fim is not None:
+                mask_hn &= dt_n_p.isna() | (dt_n_p <= filtro_hist_dt_fim)
 
-    st.subheader("2. Detalhes do Envio")
-    
-    if uf_cliente == 'MG':
-        opcoes_filial = ["Juiz de Fora", "Poços de Caldas"]
-    elif uf_cliente == 'SP':
-        opcoes_filial = ["São João da Boa Vista", "São José do Rio Preto"]
-    else:
-        opcoes_filial = TODAS_FILIAIS
+            if not df_n.empty:
+                def _match_hn(row):
+                    if filtro_hist_grupo != "Todos":
+                        gs_r = [
+                            _normalizar_grupo(it_n.get("grupo", ""), nome_item=it_n.get("material_lote", ""), cod_mestre=it_n.get("cod_mestre", ""), forn=it_n.get("forn", ""))
+                            for it_n in row.get("itens", [])
+                        ]
+                        if filtro_hist_grupo not in gs_r and filtro_hist_grupo not in str(row.get("grupo", "")):
+                            return False
+                    if not busca_hn:
+                        return True
+                    if busca_hn in str(row.get("nota", "")).lower() or busca_hn in str(row.get("observacao", "")).lower():
+                        return True
+                    for it_n in row.get("itens", []):
+                        if (
+                            busca_hn in str(it_n.get("material_lote", "")).lower()
+                            or busca_hn in str(it_n.get("cod_mestre", "")).lower()
+                            or busca_hn in str(it_n.get("forn", "")).lower()
+                        ):
+                            return True
+                    return False
+                mask_hn &= df_n.apply(_match_hn, axis=1)
 
-    filial_selecionada = st.selectbox("Selecione a Filial de Faturamento:", opcoes_filial)
+            df_n_filt = df_n[mask_hn]
+            total_n_un = int(df_n_filt["total_qtd"].sum()) if not df_n_filt.empty and "total_qtd" in df_n_filt.columns else 0
+            st.caption(f"Notas: **{len(df_n_filt)}**  |  Total de unidades: **{total_n_un}**")
 
-    displays_escolhidos = st.multiselect(
-        "Selecione um ou mais materiais para enviar:",
-        options=lista_displays,
-        default=[]
-    )
+            if df_n_filt.empty:
+                st.info("Nenhuma nota encontrada para o filtro selecionado.")
+            else:
+                cols_n_res = [c for c in ["data", "nota", "filial", "grupo", "qtd_itens", "total_qtd", "observacao", "data_hora_registro"] if c in df_n_filt.columns]
+                st.dataframe(df_n_filt[cols_n_res].iloc[::-1], use_container_width=True, hide_index=True)
 
-    itens_solicitados = []
-    for nome_disp in displays_escolhidos:
-        item_obj = obter_item_display(dados_displays, nome_disp) or {}
-        royal_d = str(item_obj.get("codigo_royal", "") or "").strip().upper()
-        grupo_d = _normalizar_grupo(item_obj.get("grupo", ""), nome_item=nome_disp, cod_mestre=royal_d)
-        saldo_d = obter_saldo_display(dados_displays, nome_disp, filial_selecionada)
-        img_d = _resolver_imagem_por_codigo_royal(royal_d, nome_display=nome_disp)
-        venc_d = item_obj.get("data_vencimento", "")
-        _, prazo_d = _status_vencimento(venc_d)
-        info_prazo_txt = f" | Venc: {venc_d} ({prazo_d})" if venc_d else ""
+                linhas_hn_itens = []
+                for _, r_n in df_n_filt.iloc[::-1].iterrows():
+                    for it_n in r_n.get("itens", []):
+                        grp_n = _normalizar_grupo(it_n.get("grupo", ""), nome_item=it_n.get("material_lote", ""), cod_mestre=it_n.get("cod_mestre", ""), forn=it_n.get("forn", ""))
+                        if filtro_hist_grupo != "Todos" and grp_n != filtro_hist_grupo:
+                            continue
+                        venc_n = it_n.get("data_vencimento", "")
+                        _, prazo_n = _status_vencimento(venc_n)
+                        linhas_hn_itens.append({
+                            "Data": r_n.get("data", ""),
+                            "Nota": r_n.get("nota", ""),
+                            "Filial": r_n.get("filial", ""),
+                            "Grupo": grp_n,
+                            "Material/Lote": it_n.get("material_lote", ""),
+                            "Cód. Mestre": it_n.get("cod_mestre", ""),
+                            "Forn": it_n.get("forn", ""),
+                            "Qtd": it_n.get("qtd", 0),
+                            "Vencimento": venc_n or "-",
+                            "Prazo": prazo_n
+                        })
+                if linhas_hn_itens:
+                    df_hn_it = pd.DataFrame(linhas_hn_itens)
+                    st.markdown("#### Itens das Notas Filtradas")
+                    st.dataframe(df_hn_it, use_container_width=True, hide_index=True)
+                    _renderizar_botoes_exportacao(df_hn_it, f"notas_itens_{_slug_arquivo(filtro_hist_filial)}", "exp_h_notas_itens")
 
-        col_d1, col_d2, col_d3 = st.columns([3, 1, 1])
-        with col_d1:
-            st.markdown(f"**{nome_disp}**  \nGrupo: `{grupo_d}` | Cód. Royal: `{royal_d or '-'}` | Saldo em {filial_selecionada}: **{saldo_d}**{info_prazo_txt}")
-        with col_d2:
-            qtd_item = st.number_input("Qtd:", min_value=1, step=1, value=1, key=f"qtd_{_slug_arquivo(nome_disp)}")
-        with col_d3:
-            if img_d and os.path.exists(img_d):
-                st.image(img_d, width=70)
 
-        if saldo_d < int(qtd_item):
-            alerta_aviso(f"⚠️ Saldo insuficiente para '{nome_disp}' em {filial_selecionada} (Saldo: {saldo_d} | Qtd: {int(qtd_item)}).")
+# --- ÁREA DISCRETA NO FIM: STATUS E SINCRONIZAÇÃO GITHUB ---
+st.divider()
+with st.expander("🧪 Status da Persistência (GitHub) e Leitura dos JSONs"):
+    token_gh, repo_gh, branch_gh = _github_config()
+    col_st1, col_st2 = st.columns([3, 1])
+    with col_st1:
+        st.write("**Sincronização GitHub ativa?**", "✅ Sim" if github_ativo() else "❌ Não")
+        if github_ativo():
+            st.write("**Repositório:**", repo_gh, "| **Branch de dados:**", branch_gh)
+    with col_st2:
+        if st.button("🔄 Sincronizar Agora", use_container_width=True, key="btn_forcar_sync_gh"):
+            _limpar_caches_github()
+            st.rerun()
 
-        itens_solicitados.append({
-            "nome": nome_disp,
-            "codigo_royal": royal_d,
-            "grupo": grupo_d,
-            "quantidade": int(qtd_item),
-            "saldo_atual": saldo_d,
-            "imagem": img_d
-        })
-
-    titulos_disponiveis = [p["titulo"] for p in presets_email]
-    preset_selecionado_titulo = st.selectbox("Preset de Texto do E-mail:", titulos_disponiveis, key="preset_envio_sel")
-    preset_base_texto = next((p["texto"] for p in presets_email if p["titulo"] == preset_selecionado_titulo), "")
-
-    observacao = st.text_input("📝 Observações para a logística (Opcional):", placeholder="Ex: Entregar apenas no período da tarde")
-    
-    modo_envio = st.radio("Selecione o Modo de Envio:", [
-        "🚀 Envio Real (Valendo)",
-        "📢 Teste para a Filial (Para a filial - com aviso de IGNORAR)",
-        "🔒 Teste Fechado (Só para mim - com aviso)"
+    aba_t_notas, aba_t_saidas, aba_t_entradas, aba_t_disp, aba_t_preset = st.tabs([
+        "🧾 Notas Fiscais (JSON)",
+        "📤 Saídas (JSON)",
+        "📥 Entradas/Ajustes (JSON)",
+        "📦 Displays (JSON)",
+        "✉️ Presets (JSON)"
     ])
-    
-    emails_filial_base = EMAILS_FILIAIS[filial_selecionada].copy()
-    cc_base = MEUS_EMAILS.copy()
-    if filial_selecionada == "Poços de Caldas":
-        cc_base.append("financeiro@minassal.com.br")
-        
-    if modo_envio == "🔒 Teste Fechado (Só para mim - com aviso)":
-        display_to = MEUS_EMAILS.copy()
-        display_cc = []
-    else:
-        display_to = emails_filial_base
-        display_cc = cc_base
-        
-    st.info(f"**Destinatários Principais (Para):**\n\n{', '.join(display_to)}\n\n**Em Cópia (CC):**\n\n{', '.join(display_cc) if display_cc else 'Nenhuma'}")
-    
-    if st.button("3. Gerar e Enviar E-mail"):
-        if not itens_solicitados:
-            alerta_aviso("⚠️ Selecione pelo menos um material antes de gerar e enviar.")
-        elif "EMAIL_REMETENTE" not in st.secrets or "SENHA_REMETENTE" not in st.secrets:
-            alerta_erro("❌ Credenciais (Secrets) não cadastradas no Streamlit.")
-        else:
-            with st.spinner("Gerando recibo, disparando e-mail e salvando no GitHub..."):
-                pdf = ReciboPDF()
-                
-                pdf.add_page()
-                agora = agora_br()
-                data_hora = agora.strftime("%d/%m/%Y %H:%M")
-                id_recibo = agora.strftime("%y%m%d%H%M%S") 
-                pdf.criar_via('VIA CLIENTE', cliente, id_recibo, data_hora, filial_selecionada, itens_solicitados)
-                
-                pdf.add_page()
-                pdf.criar_via('VIA MINASSAL', cliente, id_recibo, data_hora, filial_selecionada, itens_solicitados)
-                
-                nome_arquivo = f"Recibo_{codigo_int}.pdf"
-                pdf.output(nome_arquivo)
 
-                nomes_resumo = ", ".join([f"{it['quantidade']}x {it['nome'].lower()}" for it in itens_solicitados])
-                assunto = f'Envio de {nomes_resumo} para o cliente "{nome_formatado_cliente} - {endereco_completo}"'
-                
-                is_test = modo_envio != "🚀 Envio Real (Valendo)"
-                
-                sucesso = enviar_email_gmail(
-                    destinatarios=display_to, 
-                    cc_list=display_cc, 
-                    assunto=assunto, 
-                    nome_cliente=nome_formatado_cliente,
-                    codigo_cliente=codigo_int,
-                    endereco_completo=endereco_completo,
-                    filial=filial_selecionada,
-                    caminho_pdf=nome_arquivo, 
-                    itens_solicitados=itens_solicitados,
-                    preset_texto=preset_base_texto,
-                    observacao=observacao, 
-                    is_test=is_test
-                )
+    with aba_t_notas:
+        st.write("Total de notas em notas_fiscais.json:", len(notas_atuais))
+        st.json(notas_atuais)
 
-                if os.path.exists(nome_arquivo):
-                    try:
-                        os.remove(nome_arquivo)
-                    except OSError:
-                        pass
-                
-                if sucesso:
-                    if modo_envio == "🔒 Teste Fechado (Só para mim - com aviso)":
-                        alerta_sucesso("✅ TESTE FECHADO: Recibo gerado e e-mail enviado APENAS para os seus e-mails (saldo não alterado).")
-                    elif modo_envio == "📢 Teste para a Filial (Para a filial - com aviso de IGNORAR)":
-                        alerta_sucesso(f"✅ TESTE PARA A FILIAL: E-mail enviado para ({filial_selecionada}) com o AVISO DE TESTE no assunto e corpo (saldo não alterado).")
-                    else:
-                        ok_persistencia, resumo_saldos = processar_envio_real_em_lote(
-                            itens_solicitados=itens_solicitados,
-                            filial_selecionada=filial_selecionada,
-                            data_hora=data_hora,
-                            id_recibo=id_recibo,
-                            codigo_cliente=codigo_int,
-                            nome_cliente=nome_formatado_cliente,
-                            observacao=observacao
-                        )
-                        if ok_persistencia:
-                            alerta_sucesso(
-                                f"✅ ENVIO REAL CONCLUÍDO E SALVO NO GITHUB! Saídas registradas para ({filial_selecionada}) — "
-                                f"{' | '.join(resumo_saldos)}."
-                            )
-                        else:
-                            alerta_aviso(
-                                f"⚠️ E-mail enviado, mas houve alerta ao salvar no GitHub. Verifique os Secrets e o status acima — "
-                                f"{' | '.join(resumo_saldos)}."
-                            )
+    with aba_t_saidas:
+        st.write("Total de registros em saidas_displays.json:", len(saidas_atuais))
+        st.json(saidas_atuais)
+
+    with aba_t_entradas:
+        st.write("Total de registros em entradas_displays.json:", len(entradas_atuais))
+        st.json(entradas_atuais)
+
+    with aba_t_disp:
+        st.json(dados_displays)
+
+    with aba_t_preset:
+        st.json(presets_email)
+
+renderizar_rodape()
