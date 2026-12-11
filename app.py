@@ -27,104 +27,164 @@ TZ_BR = ZoneInfo("America/Sao_Paulo")
 def agora_br():
     return datetime.now(TZ_BR)
 
-# --- ESTILIZAÇÃO DO TEMA (ALTO CONTRASTE, SEM "PRETO NO PRETO") ---
-st.markdown("""
-    <style>
-    .stApp { background-color: #FFFFFF !important; color: #111111 !important; }
-    h1, h2, h3, h4, p, label, .stMarkdown, .stMarkdown p, .stMarkdown span, .stMarkdown li {
-        color: #111111 !important;
-    }
+# --- PALETAS DE CORES (TRAVADO NO ROXO ATÉ MUDAR) ---
+PALETAS_CORES = {
+    "Roxo": {
+        "primaria": "#6A1B9A",
+        "hover": "#4A148C",
+        "tab_ativa": "#6A1B9A",
+        "alerta_bg": "#F3E5F5",
+        "alerta_txt": "#4A148C",
+        "card_borda": "#CE93D8",
+    },
+    "Vermelho MPDV": {
+        "primaria": "#D32F2F",
+        "hover": "#B71C1C",
+        "tab_ativa": "#D32F2F",
+        "alerta_bg": "#EBF3FA",
+        "alerta_txt": "#0D3B66",
+        "card_borda": "#EF9A9A",
+    },
+    "Azul Royal": {
+        "primaria": "#1565C0",
+        "hover": "#0D47A1",
+        "tab_ativa": "#1565C0",
+        "alerta_bg": "#E3F2FD",
+        "alerta_txt": "#0D47A1",
+        "card_borda": "#90CAF9",
+    },
+    "Verde Esmeralda": {
+        "primaria": "#2E7D32",
+        "hover": "#1B5E20",
+        "tab_ativa": "#2E7D32",
+        "alerta_bg": "#E8F5E9",
+        "alerta_txt": "#1B5E20",
+        "card_borda": "#A5D6A7",
+    },
+}
 
-    div[data-baseweb="select"] > div,
-    div[data-baseweb="select"] span,
-    input,
-    textarea,
-    div[data-testid="stNumberInput"] input,
-    div[data-testid="stDateInput"] input {
-        background-color: #FFFFFF !important;
-        color: #111111 !important;
-        border: 1px solid #BDBDBD !important;
-    }
+if "cor_tema_travada" not in st.session_state:
+    st.session_state["cor_tema_travada"] = "Roxo"
 
-    ul[data-baseweb="menu"] { background-color: #FFFFFF !important; }
-    li[data-baseweb="menu-item"], li[data-baseweb="menu-item"] * {
-        color: #111111 !important;
-        background-color: #FFFFFF !important;
-    }
+cor_nome_ativa = st.session_state.get("cor_tema_travada", "Roxo")
+paleta_ativa = PALETAS_CORES.get(cor_nome_ativa, PALETAS_CORES["Roxo"])
 
-    div.stButton > button,
-    div.stDownloadButton > button {
-        background-color: #D32F2F !important;
-        border: none !important;
-        font-weight: bold;
-    }
-    div.stButton > button *,
-    div.stDownloadButton > button * { color: #FFFFFF !important; }
-    div.stButton > button:hover,
-    div.stDownloadButton > button:hover { background-color: #B71C1C !important; }
+def aplicar_estilo_tema(paleta):
+    p_cor = paleta["primaria"]
+    h_cor = paleta["hover"]
+    t_cor = paleta["tab_ativa"]
+    a_bg = paleta["alerta_bg"]
+    a_txt = paleta["alerta_txt"]
+    c_borda = paleta["card_borda"]
 
-    div[data-testid="stCheckbox"] label,
-    div[data-testid="stCheckbox"] span,
-    div[role="radiogroup"] label,
-    div[role="radiogroup"] span {
-        color: #111111 !important;
-    }
+    st.markdown(f"""
+        <style>
+        .stApp {{ background-color: #FFFFFF !important; color: #111111 !important; }}
+        h1, h2, h3, h4, p, label, .stMarkdown, .stMarkdown p, .stMarkdown span, .stMarkdown li {{
+            color: #111111 !important;
+        }}
 
-    div[data-testid="stExpander"] details,
-    div[data-testid="stExpander"] summary,
-    div[data-testid="stExpander"] summary * {
-        background-color: #F4F6F8 !important;
-        color: #111111 !important;
-    }
+        div[data-baseweb="select"] > div,
+        div[data-baseweb="select"] span,
+        input,
+        textarea,
+        div[data-testid="stNumberInput"] input,
+        div[data-testid="stDateInput"] input {{
+            background-color: #FFFFFF !important;
+            color: #111111 !important;
+            border: 1px solid #BDBDBD !important;
+        }}
 
-    button[data-baseweb="tab"] {
-        background-color: #F4F6F8 !important;
-        color: #111111 !important;
-        border-radius: 6px 6px 0 0 !important;
-    }
-    button[data-baseweb="tab"][aria-selected="true"] {
-        background-color: #FFFFFF !important;
-        color: #D32F2F !important;
-        font-weight: bold !important;
-        border-bottom: 2px solid #D32F2F !important;
-    }
+        ul[data-baseweb="menu"] {{ background-color: #FFFFFF !important; }}
+        li[data-baseweb="menu-item"], li[data-baseweb="menu-item"] * {{
+            color: #111111 !important;
+            background-color: #FFFFFF !important;
+        }}
 
-    div[data-testid="stAlert"],
-    div[data-testid="stAlert"] * {
-        background-color: #EBF3FA !important;
-        color: #0D3B66 !important;
-    }
+        div.stButton > button,
+        div.stDownloadButton > button {{
+            background-color: {p_cor} !important;
+            border: none !important;
+            font-weight: bold;
+        }}
+        div.stButton > button *,
+        div.stDownloadButton > button * {{ color: #FFFFFF !important; }}
+        div.stButton > button:hover,
+        div.stDownloadButton > button:hover {{ background-color: {h_cor} !important; }}
 
-    div[data-testid="stFileUploaderDropzone"] {
-        background-color: #F8F9FA !important;
-        border: 1px dashed #9E9E9E !important;
-        color: #111111 !important;
-    }
-    div[data-testid="stFileUploaderDropzone"] *,
-    div[data-testid="stFileUploaderDropzone"] small,
-    div[data-testid="stFileUploaderDropzone"] span {
-        color: #111111 !important;
-    }
-    div[data-testid="stFileUploaderDropzone"] button {
-        background-color: #FFFFFF !important;
-        color: #111111 !important;
-        border: 1px solid #9E9E9E !important;
-    }
+        div[data-testid="stCheckbox"] label,
+        div[data-testid="stCheckbox"] span,
+        div[role="radiogroup"] label,
+        div[role="radiogroup"] span {{
+            color: #111111 !important;
+        }}
 
-    .rodape-mpdv {
-        margin-top: 42px;
-        padding-top: 12px;
-        border-top: 1px solid #EAECEF;
-        text-align: center;
-        font-size: 11px !important;
-        color: #777777 !important;
-    }
-    .rodape-mpdv * {
-        font-size: 11px !important;
-        color: #777777 !important;
-    }
-    </style>
-""", unsafe_allow_html=True)
+        div[data-testid="stExpander"] details,
+        div[data-testid="stExpander"] summary,
+        div[data-testid="stExpander"] summary * {{
+            background-color: #F4F6F8 !important;
+            color: #111111 !important;
+        }}
+
+        button[data-baseweb="tab"] {{
+            background-color: #F4F6F8 !important;
+            color: #111111 !important;
+            border-radius: 6px 6px 0 0 !important;
+        }}
+        button[data-baseweb="tab"][aria-selected="true"] {{
+            background-color: #FFFFFF !important;
+            color: {t_cor} !important;
+            font-weight: bold !important;
+            border-bottom: 2px solid {t_cor} !important;
+        }}
+
+        div[data-testid="stAlert"],
+        div[data-testid="stAlert"] * {{
+            background-color: {a_bg} !important;
+            color: {a_txt} !important;
+        }}
+
+        div[data-testid="stFileUploaderDropzone"] {{
+            background-color: #F8F9FA !important;
+            border: 1px dashed #9E9E9E !important;
+            color: #111111 !important;
+        }}
+        div[data-testid="stFileUploaderDropzone"] *,
+        div[data-testid="stFileUploaderDropzone"] small,
+        div[data-testid="stFileUploaderDropzone"] span {{
+            color: #111111 !important;
+        }}
+        div[data-testid="stFileUploaderDropzone"] button {{
+            background-color: #FFFFFF !important;
+            color: #111111 !important;
+            border: 1px solid #9E9E9E !important;
+        }}
+
+        .card-filial-mpdv {{
+            background-color: #FAF8FC;
+            border: 1px solid {c_borda};
+            border-left: 4px solid {p_cor};
+            border-radius: 8px;
+            padding: 10px 12px;
+            margin-bottom: 8px;
+        }}
+
+        .rodape-mpdv {{
+            margin-top: 42px;
+            padding-top: 12px;
+            border-top: 1px solid #EAECEF;
+            text-align: center;
+            font-size: 11px !important;
+            color: #777777 !important;
+        }}
+        .rodape-mpdv * {{
+            font-size: 11px !important;
+            color: #777777 !important;
+        }}
+        </style>
+    """, unsafe_allow_html=True)
+
+aplicar_estilo_tema(paleta_ativa)
 
 # --- FUNÇÕES DE ALERTA PERSONALIZADAS ---
 def alerta_sucesso(texto):
@@ -153,6 +213,18 @@ EMAILS_FILIAIS = {
 
 TODAS_FILIAIS = list(EMAILS_FILIAIS.keys())
 
+COORDENADAS_CIDADES_FALLBACK = {
+    "SAO JOAO DA BOA VISTA": (-21.9692, -46.7978),
+    "SAO JOSE DO RIO PRETO": (-20.8113, -49.3758),
+    "POCOS DE CALDAS": (-21.7878, -46.5614),
+    "JUIZ DE FORA": (-21.7642, -43.3503),
+    "SAO PAULO": (-23.5505, -46.6333),
+    "RIBEIRAO PRETO": (-21.1775, -47.8103),
+    "BELO HORIZONTE": (-19.9167, -43.9345),
+    "CAMPINAS": (-22.9099, -47.0626),
+    "CURITIBA": (-25.4284, -49.2733),
+}
+
 MEUS_EMAILS = [
     "beneditobandola@gmail.com",
     "benedito.bandola@minassal.com.br"
@@ -163,6 +235,8 @@ ARQUIVO_JSON_SAIDAS = "saidas_displays.json"
 ARQUIVO_JSON_ENTRADAS = "entradas_displays.json"
 ARQUIVO_JSON_NOTAS = "notas_fiscais.json"
 ARQUIVO_JSON_PRESETS = "presets_email.json"
+ARQUIVO_JSON_COORDENADAS = "coordenadas_clientes.json"
+ARQUIVO_XLSX_COORDENADAS = "clientes com coordenadas.xlsx"
 ARQUIVO_TXT_LEGADO = "displays.txt"
 PASTA_IMAGENS = "imagens_displays"
 
@@ -192,7 +266,7 @@ def _normalizar_grupo(grupo_txt, nome_item="", cod_mestre="", forn=""):
     return "Geral"
 
 
-# --- DETECÇÃO DE NOMES PARECIDOS (EVITAR DUPLICIDADE MANUAL vs. NF) ---
+# --- DETECÇÃO DE NOMES PARECIDOS ---
 def _palavras_chave_nome(texto):
     limpo = unicodedata.normalize("NFKD", str(texto or ""))
     limpo = "".join(ch for ch in limpo if not unicodedata.combining(ch)).upper()
@@ -287,6 +361,96 @@ def _status_vencimento(data_vencimento):
     if dias <= 15:
         return dias, f"Vence em {dias} dia(s) (ATENÇÃO)"
     return dias, f"Restam {dias} dia(s)"
+
+
+# --- GEOCODIFICAÇÃO, PLANILHA DE COORDENADAS E JSON DEDICADO ---
+def _chave_cidade_normalizada(cidade, uf=""):
+    c_norm = unicodedata.normalize("NFKD", str(cidade or ""))
+    c_norm = "".join(ch for ch in c_norm if not unicodedata.combining(ch)).upper().strip()
+    c_norm = re.sub(r"\s+", " ", c_norm)
+    return c_norm
+
+def _converter_float_coordenada(val):
+    if val is None or (isinstance(val, float) and pd.isna(val)):
+        return None
+    txt = str(val).replace(",", ".").strip()
+    if not txt:
+        return None
+    try:
+        return float(txt)
+    except ValueError:
+        return None
+
+@st.cache_data
+def carregar_coordenadas_clientes_xlsx(caminho_xlsx=ARQUIVO_XLSX_COORDENADAS):
+    if not os.path.exists(caminho_xlsx):
+        return {}
+    try:
+        xls = pd.ExcelFile(caminho_xlsx)
+        nome_aba = "Sheet1" if "Sheet1" in xls.sheet_names else xls.sheet_names[0]
+        df_c = pd.read_excel(caminho_xlsx, sheet_name=nome_aba)
+        df_c.columns = df_c.columns.str.strip()
+        if "CODIGO" not in df_c.columns or "LATITUDE" not in df_c.columns or "LONGITUDE" not in df_c.columns:
+            return {}
+
+        mapa_coords = {}
+        for _, row in df_c.iterrows():
+            cod_raw = row.get("CODIGO")
+            lat_v = _converter_float_coordenada(row.get("LATITUDE"))
+            lon_v = _converter_float_coordenada(row.get("LONGITUDE"))
+            if pd.notna(cod_raw) and lat_v is not None and lon_v is not None:
+                try:
+                    cod_int = int(float(str(cod_raw).strip()))
+                    mapa_coords[cod_int] = (lat_v, lon_v)
+                except ValueError:
+                    continue
+        return mapa_coords
+    except Exception:
+        return {}
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def _geocodificar_endereco_cache(consulta_texto):
+    txt = str(consulta_texto or "").strip()
+    if not txt:
+        return None
+    try:
+        resp = requests.get(
+            "https://nominatim.openstreetmap.org/search",
+            params={"q": txt, "format": "json", "limit": 1, "countrycodes": "br"},
+            headers={"User-Agent": "EmissaoRecibosMPDV/1.0"},
+            timeout=6
+        )
+        if resp.status_code == 200:
+            arr = resp.json()
+            if isinstance(arr, list) and arr:
+                lat = float(arr[0].get("lat"))
+                lon = float(arr[0].get("lon"))
+                return (lat, lon)
+    except Exception:
+        pass
+    return None
+
+def obter_coordenadas_ponto(endereco="", bairro="", cidade="", uf="", permitir_rede=False):
+    c_norm = _chave_cidade_normalizada(cidade, uf)
+    if c_norm in COORDENADAS_CIDADES_FALLBACK and not endereco.strip():
+        return COORDENADAS_CIDADES_FALLBACK[c_norm], "Cidade/Filial"
+
+    if permitir_rede:
+        partes = [p.strip() for p in [endereco, bairro, cidade, uf, "Brasil"] if str(p or "").strip()]
+        if partes:
+            coord = _geocodificar_endereco_cache(", ".join(partes))
+            if coord:
+                return coord, "Endereço exato"
+
+    if c_norm in COORDENADAS_CIDADES_FALLBACK:
+        return COORDENADAS_CIDADES_FALLBACK[c_norm], "Cidade (aproximado)"
+
+    if permitir_rede and cidade.strip():
+        coord_cid = _geocodificar_endereco_cache(f"{cidade.strip()}, {uf.strip()}, Brasil")
+        if coord_cid:
+            return coord_cid, "Cidade"
+
+    return None, "Sem coordenada"
 
 
 # --- LEITURA DE XML NF-E E CHAVE DE 44 DÍGITOS ---
@@ -625,6 +789,30 @@ def salvar_json_persistente(caminho_arquivo, dados, mensagem_commit):
             return False
         return True
     return True
+
+
+# --- JSON DEDICADO DE COORDENADAS DE CLIENTES ---
+def carregar_coordenadas_json(forcar_github=False):
+    dados = carregar_json_persistente(ARQUIVO_JSON_COORDENADAS, None, forcar_github=forcar_github)
+    if dados is None:
+        return {}
+    return dados if isinstance(dados, dict) else {}
+
+def salvar_coordenada_cliente_json(codigo_cliente, latitude, longitude, nome_cliente=""):
+    coords_json = carregar_coordenadas_json(forcar_github=True)
+    cod_str = str(int(codigo_cliente))
+    coords_json[cod_str] = {
+        "codigo": int(codigo_cliente),
+        "nome": str(nome_cliente or "").strip(),
+        "latitude": float(latitude),
+        "longitude": float(longitude),
+        "atualizado_em": agora_br().strftime("%d/%m/%Y %H:%M")
+    }
+    return salvar_json_persistente(
+        ARQUIVO_JSON_COORDENADAS,
+        coords_json,
+        f"Atualiza coordenada cliente {cod_str}"
+    )
 
 
 # --- FUNÇÕES DE CARREGAMENTO E PERSISTÊNCIA ---
@@ -1688,7 +1876,8 @@ MENU_OPCOES = [
     "1. Emissão de Recibo",
     "2. Entrada de Nota Fiscal (NF)",
     "3. Estoque, Amostras e Cadastros",
-    "4. Históricos e Relatórios"
+    "4. Históricos e Relatórios",
+    "5. Mapa (Estoque e Envios)"
 ]
 
 menu_ativo = st.radio(
@@ -1705,6 +1894,7 @@ presets_email = carregar_presets_json()
 saidas_atuais = carregar_saidas_json()
 entradas_atuais = carregar_entradas_json()
 notas_atuais = carregar_notas_json()
+coords_json_atuais = carregar_coordenadas_json()
 
 grupos_cadastrados = sorted({
     _normalizar_grupo(it.get("grupo", ""), nome_item=it.get("nome", ""), cod_mestre=it.get("codigo_royal", ""))
@@ -2037,7 +2227,6 @@ elif menu_ativo == "2. Entrada de Nota Fiscal (NF)":
         with col_it2:
             cod_mestre_input = st.text_input("Cód. Mestre / Royal:", placeholder="Ex: ROYMMK2952", key="nf_cod_mestre_input")
 
-        # Alerta de nome parecido antes de adicionar
         parecidos_item_atual = buscar_nomes_parecidos(mat_lote_input, lista_displays) if mat_lote_input.strip() else []
         nome_final_add = mat_lote_input.strip().upper()
         if parecidos_item_atual:
@@ -2112,7 +2301,6 @@ elif menu_ativo == "2. Entrada de Nota Fiscal (NF)":
 
         rascunho = st.session_state["itens_nf_rascunho"]
         if rascunho:
-            # Aviso consolidado de nomes parecidos na grade antes de finalizar
             alertas_grade = []
             for r_item in rascunho:
                 sug_g = buscar_nomes_parecidos(r_item["material_lote"], lista_displays)
@@ -2226,6 +2414,29 @@ elif menu_ativo == "3. Estoque, Amostras e Cadastros":
 
     ocultar_zerados = st.checkbox("Ocultar itens com Saldo Atual = 0", value=True, key="ocultar_zerados_est")
 
+    st.markdown("### 🏢 Resumo Visual por Filial")
+    cols_res_fl = st.columns(len(TODAS_FILIAIS))
+    for idx_fl, fl_card in enumerate(TODAS_FILIAIS):
+        total_fl_card = sum(
+            int(it.get("saldos_por_filial", {}).get(fl_card, 0))
+            for it in dados_displays
+            if grupo_visao == "Todos" or _normalizar_grupo(it.get("grupo", ""), nome_item=it.get("nome", ""), cod_mestre=it.get("codigo_royal", "")) == grupo_visao
+        )
+        itens_ativos_fl = sum(
+            1 for it in dados_displays
+            if int(it.get("saldos_por_filial", {}).get(fl_card, 0)) > 0
+            and (grupo_visao == "Todos" or _normalizar_grupo(it.get("grupo", ""), nome_item=it.get("nome", ""), cod_mestre=it.get("codigo_royal", "")) == grupo_visao)
+        )
+        with cols_res_fl[idx_fl]:
+            st.markdown(
+                f'<div class="card-filial-mpdv">'
+                f'<div style="font-size:12px;font-weight:bold;">{fl_card}</div>'
+                f'<div style="font-size:20px;font-weight:bold;">{total_fl_card} un.</div>'
+                f'<div style="font-size:11px;">{itens_ativos_fl} item(ns) com saldo</div>'
+                f'</div>',
+                unsafe_allow_html=True
+            )
+
     st.markdown("### ⏳ Amostras e Dias para Vencimento")
     if not amostras_monitoradas:
         st.info("Nenhuma amostra (iniciando com AM ou com data de vencimento) cadastrada ainda.")
@@ -2242,39 +2453,81 @@ elif menu_ativo == "3. Estoque, Amostras e Cadastros":
             st.dataframe(df_am_visao, use_container_width=True, hide_index=True)
 
     st.divider()
-    st.markdown("### 📦 Estoque Atual por Filial")
-    linhas_estoque = []
-    filiais_alvo = TODAS_FILIAIS if filial_visao == "Todas" else [filial_visao]
-    for item in dados_displays:
-        saldos = item.get("saldos_por_filial", {})
-        venc_i = item.get("data_vencimento", "")
-        grupo_i = _normalizar_grupo(item.get("grupo", ""), nome_item=item.get("nome", ""), cod_mestre=item.get("codigo_royal", ""))
-        if grupo_visao != "Todos" and grupo_i != grupo_visao:
-            continue
-        _, status_v = _status_vencimento(venc_i)
-        for fl in filiais_alvo:
-            saldo_fl_val = int(saldos.get(fl, 0))
-            if ocultar_zerados and saldo_fl_val == 0:
+    st.markdown("### 📦 Distribuição Visual do Estoque por Filial")
+    modo_grade_est = st.radio(
+        "Visualização do estoque:",
+        ["Grade Cruzada (Item x Filiais)", "Lista Detalhada por Filial"],
+        horizontal=True,
+        key="modo_grade_est_radio"
+    )
+
+    if modo_grade_est == "Grade Cruzada (Item x Filiais)":
+        linhas_cruzadas = []
+        for item in dados_displays:
+            grupo_i = _normalizar_grupo(item.get("grupo", ""), nome_item=item.get("nome", ""), cod_mestre=item.get("codigo_royal", ""))
+            if grupo_visao != "Todos" and grupo_i != grupo_visao:
                 continue
-            linhas_estoque.append({
+            saldos = item.get("saldos_por_filial", {})
+            vals_fl = {fl: int(saldos.get(fl, 0)) for fl in TODAS_FILIAIS}
+            if filial_visao != "Todas":
+                if ocultar_zerados and vals_fl.get(filial_visao, 0) == 0:
+                    continue
+            else:
+                if ocultar_zerados and sum(vals_fl.values()) == 0:
+                    continue
+            venc_i = item.get("data_vencimento", "")
+            _, status_v = _status_vencimento(venc_i)
+            linha = {
                 "Grupo": grupo_i,
-                "Código Royal": item.get("codigo_royal", ""),
-                "Display": item.get("nome", ""),
-                "Tipo": "Amostra" if _eh_amostra(item.get("nome", ""), venc_i, bool(item.get("eh_amostra", False))) else "Material",
+                "Cód. Royal": item.get("codigo_royal", ""),
+                "Display / Amostra": item.get("nome", ""),
                 "Vencimento": venc_i or "-",
                 "Prazo": status_v,
-                "Filial": fl,
-                "Saldo Atual": saldo_fl_val
-            })
+            }
+            for fl in TODAS_FILIAIS:
+                linha[fl] = vals_fl[fl]
+            linha["Total"] = sum(vals_fl.values())
+            linhas_cruzadas.append(linha)
 
-    df_est_visao = pd.DataFrame(linhas_estoque)
-    total_estoque_visao = int(df_est_visao["Saldo Atual"].sum()) if not df_est_visao.empty else 0
-    st.caption(f"Filial: **{filial_visao}**  |  Grupo: **{grupo_visao}**  |  Linhas: **{len(df_est_visao)}**  |  Total: **{total_estoque_visao}**")
-    if df_est_visao.empty:
-        st.info("Nenhum item encontrado para o filtro atual.")
+        df_cruz = pd.DataFrame(linhas_cruzadas)
+        if df_cruz.empty:
+            st.info("Nenhum item encontrado para o filtro atual.")
+        else:
+            st.dataframe(df_cruz, use_container_width=True, hide_index=True)
+            _renderizar_botoes_exportacao(df_cruz, f"estoque_grade_{_slug_arquivo(filial_visao)}", "exp_est_grade")
     else:
-        st.dataframe(df_est_visao, use_container_width=True, hide_index=True)
-        _renderizar_botoes_exportacao(df_est_visao, f"estoque_atual_{_slug_arquivo(filial_visao)}", "exp_est_visao")
+        linhas_estoque = []
+        filiais_alvo = TODAS_FILIAIS if filial_visao == "Todas" else [filial_visao]
+        for item in dados_displays:
+            saldos = item.get("saldos_por_filial", {})
+            venc_i = item.get("data_vencimento", "")
+            grupo_i = _normalizar_grupo(item.get("grupo", ""), nome_item=item.get("nome", ""), cod_mestre=item.get("codigo_royal", ""))
+            if grupo_visao != "Todos" and grupo_i != grupo_visao:
+                continue
+            _, status_v = _status_vencimento(venc_i)
+            for fl in filiais_alvo:
+                saldo_fl_val = int(saldos.get(fl, 0))
+                if ocultar_zerados and saldo_fl_val == 0:
+                    continue
+                linhas_estoque.append({
+                    "Grupo": grupo_i,
+                    "Código Royal": item.get("codigo_royal", ""),
+                    "Display": item.get("nome", ""),
+                    "Tipo": "Amostra" if _eh_amostra(item.get("nome", ""), venc_i, bool(item.get("eh_amostra", False))) else "Material",
+                    "Vencimento": venc_i or "-",
+                    "Prazo": status_v,
+                    "Filial": fl,
+                    "Saldo Atual": saldo_fl_val
+                })
+
+        df_est_visao = pd.DataFrame(linhas_estoque)
+        total_estoque_visao = int(df_est_visao["Saldo Atual"].sum()) if not df_est_visao.empty else 0
+        st.caption(f"Filial: **{filial_visao}**  |  Grupo: **{grupo_visao}**  |  Linhas: **{len(df_est_visao)}**  |  Total: **{total_estoque_visao}**")
+        if df_est_visao.empty:
+            st.info("Nenhum item encontrado para o filtro atual.")
+        else:
+            st.dataframe(df_est_visao, use_container_width=True, hide_index=True)
+            _renderizar_botoes_exportacao(df_est_visao, f"estoque_atual_{_slug_arquivo(filial_visao)}", "exp_est_visao")
 
     st.divider()
     st.markdown("### 🛠️ Gerenciar Itens, Saldos, Fotos e Presets")
@@ -2748,9 +3001,279 @@ elif menu_ativo == "4. Históricos e Relatórios":
                     _renderizar_botoes_exportacao(df_hn_it, f"notas_itens_{_slug_arquivo(filtro_hist_filial)}", "exp_h_notas_itens")
 
 
-# --- ÁREA DISCRETA NO FIM: STATUS E SINCRONIZAÇÃO GITHUB ---
+# ==============================================================================
+# ÁREA 5: MAPA (ONDE TENHO ESTOQUE / ONDE FOI ENVIADO)
+# ==============================================================================
+elif menu_ativo == "5. Mapa (Estoque e Envios)":
+    st.subheader("🗺️ Mapa de Estoque nas Filiais e Envios Realizados")
+    st.caption("Selecione um ou mais itens, tipo (Materiais / Amostras / Todos) e o que deseja visualizar no mapa.")
+
+    col_mp1, col_mp2 = st.columns([2, 2])
+    with col_mp1:
+        tipo_item_mapa = st.selectbox(
+            "Tipo de item:",
+            ["Todos", "Apenas Amostras", "Apenas Materiais"],
+            key="mapa_tipo_item"
+        )
+    with col_mp2:
+        camada_mapa = st.multiselect(
+            "O que pingar no mapa:",
+            ["Estoque nas Filiais", "Envios Realizados (Clientes)"],
+            default=["Estoque nas Filiais", "Envios Realizados (Clientes)"],
+            key="mapa_camadas_sel"
+        )
+
+    opcoes_itens_mapa = []
+    for it in dados_displays:
+        nome_m = it.get("nome", "")
+        venc_m = it.get("data_vencimento", "")
+        eh_am_m = _eh_amostra(nome_m, venc_m, bool(it.get("eh_amostra", False)))
+        if tipo_item_mapa == "Apenas Amostras" and not eh_am_m:
+            continue
+        if tipo_item_mapa == "Apenas Materiais" and eh_am_m:
+            continue
+        opcoes_itens_mapa.append(nome_m)
+
+    itens_selecionados_mapa = st.multiselect(
+        "Selecione um ou mais materiais/amostras (vazio = todos do filtro):",
+        options=opcoes_itens_mapa,
+        default=[],
+        key="mapa_itens_multisel"
+    )
+    alvo_itens_set = set(itens_selecionados_mapa) if itens_selecionados_mapa else set(opcoes_itens_mapa)
+
+    buscar_end_exato = st.checkbox(
+        "Buscar coordenadas exatas de endereço pela internet quando faltar na planilha/JSON",
+        value=False,
+        key="mapa_geo_rede"
+    )
+
+    try:
+        df_cli_mapa = carregar_planilha()
+    except Exception:
+        df_cli_mapa = pd.DataFrame()
+
+    mapa_cli_info = {}
+    if not df_cli_mapa.empty and "CÓDIGO" in df_cli_mapa.columns:
+        for _, r_c in df_cli_mapa.iterrows():
+            try:
+                cod_c = int(r_c["CÓDIGO"])
+                mapa_cli_info[cod_c] = {
+                    "nome": str(r_c.get("NOME", "") or ""),
+                    "endereco": str(r_c.get("ENDEREÇO", "") or ""),
+                    "bairro": str(r_c.get("BAIRRO", "") or ""),
+                    "cidade": str(r_c.get("CIDADE", "") or ""),
+                    "uf": str(r_c.get("UF", "") or ""),
+                }
+            except Exception:
+                continue
+
+    mapa_coords_xlsx = carregar_coordenadas_clientes_xlsx(ARQUIVO_XLSX_COORDENADAS)
+    if not mapa_coords_xlsx:
+        st.caption(f"ℹ️ Planilha `{ARQUIVO_XLSX_COORDENADAS}` não encontrada na raiz — usando `coordenadas_clientes.json`, cidades e apoio online.")
+
+    pontos_mapa = []
+    clientes_sem_coord_detectados = {}
+
+    if "Estoque nas Filiais" in camada_mapa:
+        for it in dados_displays:
+            nome_d = it.get("nome", "")
+            if nome_d not in alvo_itens_set:
+                continue
+            saldos_d = it.get("saldos_por_filial", {})
+            for fl in TODAS_FILIAIS:
+                qtd_fl = int(saldos_d.get(fl, 0))
+                if qtd_fl <= 0:
+                    continue
+                coord, origem_coord = obter_coordenadas_ponto(cidade=fl, uf="", permitir_rede=buscar_end_exato)
+                if coord:
+                    pontos_mapa.append({
+                        "Camada": "Estoque Filial",
+                        "Local": f"Filial {fl}",
+                        "Item": nome_d,
+                        "Quantidade": qtd_fl,
+                        "Precisão": origem_coord,
+                        "lat": coord[0],
+                        "lon": coord[1]
+                    })
+
+    if "Envios Realizados (Clientes)" in camada_mapa:
+        for s_reg in saidas_atuais:
+            nome_s = str(s_reg.get("display", "") or "").strip().upper()
+            if nome_s not in alvo_itens_set:
+                continue
+            qtd_s = int(s_reg.get("quantidade", 0))
+            cod_cli_s = s_reg.get("codigo_cliente")
+            cod_int_s = int(cod_cli_s) if str(cod_cli_s or "").isdigit() else None
+            info_c = mapa_cli_info.get(cod_int_s) if cod_int_s is not None else None
+
+            end_c = info_c["endereco"] if info_c else ""
+            bai_c = info_c["bairro"] if info_c else ""
+            cid_c = info_c["cidade"] if info_c else str(s_reg.get("filial", "") or "")
+            uf_c = info_c["uf"] if info_c else ""
+
+            coord = None
+            origem_coord = "Sem coordenada"
+
+            if cod_int_s is not None and str(cod_int_s) in coords_json_atuais:
+                reg_cj = coords_json_atuais[str(cod_int_s)]
+                lat_j = _converter_float_coordenada(reg_cj.get("latitude"))
+                lon_j = _converter_float_coordenada(reg_cj.get("longitude"))
+                if lat_j is not None and lon_j is not None:
+                    coord = (lat_j, lon_j)
+                    origem_coord = "JSON próprio"
+
+            if not coord and cod_int_s is not None and cod_int_s in mapa_coords_xlsx:
+                coord = mapa_coords_xlsx[cod_int_s]
+                origem_coord = "Planilha coordenadas"
+            elif not coord and cod_int_s is not None:
+                clientes_sem_coord_detectados[cod_int_s] = str(s_reg.get("nome_cliente") or (info_c["nome"] if info_c else f"Cliente {cod_int_s}"))
+
+            if not coord:
+                coord, origem_coord = obter_coordenadas_ponto(
+                    endereco=end_c,
+                    bairro=bai_c,
+                    cidade=cid_c,
+                    uf=uf_c,
+                    permitir_rede=buscar_end_exato
+                )
+
+            if coord:
+                pontos_mapa.append({
+                    "Camada": "Envio Cliente",
+                    "Local": f"{cod_cli_s} - {s_reg.get('nome_cliente', 'Cliente')} ({cid_c or s_reg.get('filial', '')})",
+                    "Item": nome_s,
+                    "Quantidade": qtd_s,
+                    "Precisão": origem_coord,
+                    "lat": coord[0],
+                    "lon": coord[1]
+                })
+
+    if not pontos_mapa:
+        st.info("Nenhum ponto encontrado para os filtros selecionados (verifique se há estoque > 0 ou envios registrados para os itens escolhidos).")
+    else:
+        df_pontos = pd.DataFrame(pontos_mapa)
+        st.caption(f"Pontos plotados: **{len(df_pontos)}**  |  Total de unidades representadas: **{int(df_pontos['Quantidade'].sum())}**")
+
+        renderizou_folium = False
+        try:
+            import folium
+            import streamlit.components.v1 as components
+
+            lat_media = float(df_pontos["lat"].mean())
+            lon_media = float(df_pontos["lon"].mean())
+            m = folium.Map(location=[lat_media, lon_media], zoom_start=6, control_scale=True)
+
+            for _, pt in df_pontos.iterrows():
+                cor_pin = "purple" if pt["Camada"] == "Estoque Filial" else "orange"
+                popup_html = (
+                    f"<b>{pt['Camada']}</b><br>"
+                    f"<b>Local:</b> {pt['Local']}<br>"
+                    f"<b>Item:</b> {pt['Item']}<br>"
+                    f"<b>Quantidade:</b> {pt['Quantidade']}<br>"
+                    f"<i>({pt['Precisão']})</i>"
+                )
+                folium.CircleMarker(
+                    location=[float(pt["lat"]), float(pt["lon"])],
+                    radius=8,
+                    color=cor_pin,
+                    fill=True,
+                    fill_color=cor_pin,
+                    fill_opacity=0.8,
+                    popup=folium.Popup(popup_html, max_width=280),
+                    tooltip=f"{pt['Local']} | {pt['Item']} ({pt['Quantidade']})"
+                ).add_to(m)
+
+            components.html(m._repr_html_(), height=440)
+            renderizou_folium = True
+        except Exception:
+            renderizou_folium = False
+
+        if not renderizou_folium:
+            st.map(df_pontos[["lat", "lon"]])
+
+        st.markdown("#### 📋 Pontos Exibidos no Mapa")
+        st.dataframe(
+            df_pontos[["Camada", "Local", "Item", "Quantidade", "Precisão"]],
+            use_container_width=True,
+            hide_index=True
+        )
+
+    st.divider()
+    with st.expander("📍 Atualizar Coordenadas de Cliente no JSON (`coordenadas_clientes.json`)"):
+        if clientes_sem_coord_detectados:
+            st.caption(
+                "Clientes sem coordenada na planilha nem no JSON: "
+                + ", ".join([f"{c} ({n})" for c, n in list(clientes_sem_coord_detectados.items())[:8]])
+            )
+        else:
+            st.caption("Cadastre ou atualize latitude e longitude de qualquer cliente diretamente no `coordenadas_clientes.json` no GitHub.")
+
+        opcoes_cli_coord = []
+        if not df_cli_mapa.empty and "CÓDIGO" in df_cli_mapa.columns:
+            for _, rc in df_cli_mapa.iterrows():
+                try:
+                    ci = int(rc["CÓDIGO"])
+                    opcoes_cli_coord.append(f"{ci} - {str(rc.get('NOME', '')).strip()}")
+                except Exception:
+                    continue
+
+        if opcoes_cli_coord:
+            cli_coord_sel = st.selectbox("Cliente:", opcoes_cli_coord, key="sel_cli_coord_json")
+            cod_cli_coord = int(cli_coord_sel.split(" - ")[0])
+            nome_cli_coord = cli_coord_sel.split(" - ", 1)[1] if " - " in cli_coord_sel else ""
+        else:
+            cod_cli_coord_txt = st.text_input("Código do Cliente:", placeholder="Ex: 17129", key="txt_cli_coord_json")
+            cod_cli_coord = int(cod_cli_coord_txt) if cod_cli_coord_txt.strip().isdigit() else None
+            nome_cli_coord = ""
+
+        coord_atual_reg = coords_json_atuais.get(str(cod_cli_coord), {}) if cod_cli_coord is not None else {}
+        col_la, col_lo = st.columns(2)
+        with col_la:
+            lat_input_txt = st.text_input(
+                "Latitude:",
+                value=str(coord_atual_reg.get("latitude", "")),
+                placeholder="Ex: -21.7878",
+                key="lat_cli_coord_json"
+            )
+        with col_lo:
+            lon_input_txt = st.text_input(
+                "Longitude:",
+                value=str(coord_atual_reg.get("longitude", "")),
+                placeholder="Ex: -46.5614",
+                key="lon_cli_coord_json"
+            )
+
+        if st.button("💾 Salvar Coordenada no JSON", use_container_width=True, key="btn_salvar_coord_json"):
+            lat_val = _converter_float_coordenada(lat_input_txt)
+            lon_val = _converter_float_coordenada(lon_input_txt)
+            if cod_cli_coord is None:
+                st.warning("Selecione ou informe um código de cliente válido.")
+            elif lat_val is None or lon_val is None:
+                st.warning("Informe valores numéricos válidos para Latitude e Longitude.")
+            else:
+                ok_cj = salvar_coordenada_cliente_json(cod_cli_coord, lat_val, lon_val, nome_cliente=nome_cli_coord)
+                if ok_cj:
+                    st.session_state["msg_estoque_atualizado"] = f"📍 Coordenada salva em coordenadas_clientes.json para o cliente {cod_cli_coord}!"
+                st.rerun()
+
+
+# ==============================================================================
+# ÁREA DISCRETA NO FIM: COR DO TEMA, STATUS E SINCRONIZAÇÃO GITHUB
+# ==============================================================================
 st.divider()
-with st.expander("🧪 Status da Persistência (GitHub) e Leitura dos JSONs"):
+with st.expander("🎨 Cor do Sistema e Status da Persistência (GitHub)"):
+    nova_cor_sel = st.selectbox(
+        "Cor do sistema (travado em Roxo até você alterar):",
+        options=list(PALETAS_CORES.keys()),
+        index=list(PALETAS_CORES.keys()).index(cor_nome_ativa) if cor_nome_ativa in PALETAS_CORES else 0,
+        key="seletor_cor_sistema"
+    )
+    if nova_cor_sel != cor_nome_ativa:
+        st.session_state["cor_tema_travada"] = nova_cor_sel
+        st.rerun()
+
+    st.divider()
     token_gh, repo_gh, branch_gh = _github_config()
     col_st1, col_st2 = st.columns([3, 1])
     with col_st1:
@@ -2762,11 +3285,12 @@ with st.expander("🧪 Status da Persistência (GitHub) e Leitura dos JSONs"):
             _limpar_caches_github()
             st.rerun()
 
-    aba_t_notas, aba_t_saidas, aba_t_entradas, aba_t_disp, aba_t_preset = st.tabs([
+    aba_t_notas, aba_t_saidas, aba_t_entradas, aba_t_disp, aba_t_coords, aba_t_preset = st.tabs([
         "🧾 Notas Fiscais (JSON)",
         "📤 Saídas (JSON)",
         "📥 Entradas/Ajustes (JSON)",
         "📦 Displays (JSON)",
+        "📍 Coordenadas (JSON)",
         "✉️ Presets (JSON)"
     ])
 
@@ -2784,6 +3308,10 @@ with st.expander("🧪 Status da Persistência (GitHub) e Leitura dos JSONs"):
 
     with aba_t_disp:
         st.json(dados_displays)
+
+    with aba_t_coords:
+        st.write("Total de clientes em coordenadas_clientes.json:", len(coords_json_atuais))
+        st.json(coords_json_atuais)
 
     with aba_t_preset:
         st.json(presets_email)
