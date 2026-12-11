@@ -294,5 +294,41 @@
     "codigo_cliente": 1145,
     "nome_cliente": "HEBERT ALBERNAZ RIBEIRAO PRETO",
     "observacao": ""
+  },
+  {
+    "data_hora": "11/12/2026 14:03",
+    "id_recibo": "261211140340",
+    "codigo_royal": "",
+    "display": "PLACA AQUI TEM ROYAL CANIN",
+    "grupo": "Royal",
+    "quantidade": 1,
+    "filial": "São João da Boa Vista",
+    "codigo_cliente": 16261,
+    "nome_cliente": "E.E.S. PET SHOP COM DE PRODS E ANIMAIS DE ESTIM LTDA",
+    "observacao": ""
+  },
+  {
+    "data_hora": "11/12/2026 14:03",
+    "id_recibo": "261211140340",
+    "codigo_royal": "",
+    "display": "FAIXA DE GONDOLA INSTITUCIONAL",
+    "grupo": "GERAL",
+    "quantidade": 10,
+    "filial": "São João da Boa Vista",
+    "codigo_cliente": 16261,
+    "nome_cliente": "E.E.S. PET SHOP COM DE PRODS E ANIMAIS DE ESTIM LTDA",
+    "observacao": ""
+  },
+  {
+    "data_hora": "11/12/2026 14:03",
+    "id_recibo": "261211140340",
+    "codigo_royal": "",
+    "display": "WOOBLER A MARCA MAIS RECOMENDADA PELOS MEDICOS VETERINARIOS DO BRASIL",
+    "grupo": "GERAL",
+    "quantidade": 2,
+    "filial": "São João da Boa Vista",
+    "codigo_cliente": 16261,
+    "nome_cliente": "E.E.S. PET SHOP COM DE PRODS E ANIMAIS DE ESTIM LTDA",
+    "observacao": ""
   }
 ]
