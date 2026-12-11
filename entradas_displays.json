@@ -509,5 +509,17 @@
     "diferenca": 0,
     "saldo_novo": 3900,
     "observacao": "Grupo: Royal"
+  },
+  {
+    "data_hora": "11/12/2026 14:23",
+    "tipo_operacao": "Entrada de Estoque (+)",
+    "codigo_royal": "",
+    "display": "WOOBLER A MARCA MAIS RECOMENDADA PELOS MEDICOS VETERINARIOS DO BRASIL",
+    "grupo": "Royal",
+    "filial": "São João da Boa Vista",
+    "saldo_anterior": 92,
+    "diferenca": 0,
+    "saldo_novo": 92,
+    "observacao": "Grupo: Royal"
   }
 ]
