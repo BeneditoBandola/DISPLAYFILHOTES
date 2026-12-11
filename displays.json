@@ -1,13 +1,35 @@
 [
   {
-    "codigo_royal": "",
+    "codigo_royal": "ROYMMK2952",
     "nome": "DISPLAY MINI CLIENTES - FILHOTES",
-    "imagem": "display.png",
+    "imagem": null,
     "saldos_por_filial": {
       "São João da Boa Vista": 24,
       "São José do Rio Preto": 2,
       "Poços de Caldas": 0,
       "Juiz de Fora": 3
+    }
+  },
+  {
+    "codigo_royal": "",
+    "nome": "DISPLAY SLIM WET",
+    "imagem": null,
+    "saldos_por_filial": {
+      "São João da Boa Vista": 0,
+      "São José do Rio Preto": 0,
+      "Poços de Caldas": 0,
+      "Juiz de Fora": 0
+    }
+  },
+  {
+    "codigo_royal": "ROYMMK2982",
+    "nome": "DISPLAY DE CHÃO FLEX 536 4B",
+    "imagem": "./DISPLAY DE CHAO FLEX 536 4B.jpg",
+    "saldos_por_filial": {
+      "São João da Boa Vista": 0,
+      "São José do Rio Preto": 0,
+      "Poços de Caldas": 0,
+      "Juiz de Fora": 0
     }
   }
 ]
