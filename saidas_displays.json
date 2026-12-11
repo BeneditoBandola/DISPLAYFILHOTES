@@ -222,5 +222,41 @@
     "codigo_cliente": 9238,
     "nome_cliente": "MORAES & SILVA RACOES LTDA",
     "observacao": ""
+  },
+  {
+    "data_hora": "11/12/2026 14:01",
+    "id_recibo": "261211140118",
+    "codigo_royal": "",
+    "display": "FAIXA DE GONDOLA INSTITUCIONAL",
+    "grupo": "GERAL",
+    "quantidade": 10,
+    "filial": "São João da Boa Vista",
+    "codigo_cliente": 1704,
+    "nome_cliente": "O PASSARINHEIRO COMERCIO DE RACOES LTDA",
+    "observacao": ""
+  },
+  {
+    "data_hora": "11/12/2026 14:01",
+    "id_recibo": "261211140118",
+    "codigo_royal": "",
+    "display": "WOOBLER A MARCA MAIS RECOMENDADA PELOS MEDICOS VETERINARIOS DO BRASIL",
+    "grupo": "GERAL",
+    "quantidade": 2,
+    "filial": "São João da Boa Vista",
+    "codigo_cliente": 1704,
+    "nome_cliente": "O PASSARINHEIRO COMERCIO DE RACOES LTDA",
+    "observacao": ""
+  },
+  {
+    "data_hora": "11/12/2026 14:01",
+    "id_recibo": "261211140118",
+    "codigo_royal": "",
+    "display": "PLACA AQUI TEM ROYAL CANIN",
+    "grupo": "Royal",
+    "quantidade": 1,
+    "filial": "São João da Boa Vista",
+    "codigo_cliente": 1704,
+    "nome_cliente": "O PASSARINHEIRO COMERCIO DE RACOES LTDA",
+    "observacao": ""
   }
 ]
