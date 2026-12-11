@@ -81,7 +81,7 @@
     "nome": "AM ACC VDF URINARY S/O 60 G",
     "imagem": null,
     "saldos_por_filial": {
-      "São João da Boa Vista": 47,
+      "São João da Boa Vista": 0,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
@@ -94,7 +94,7 @@
     "nome": "AM ACC VDC SATIETY SMALLD 100 G",
     "imagem": null,
     "saldos_por_filial": {
-      "São João da Boa Vista": 339,
+      "São João da Boa Vista": 0,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
@@ -107,7 +107,7 @@
     "nome": "AM ACC VDF REN SPEC FELI 60G",
     "imagem": null,
     "saldos_por_filial": {
-      "São João da Boa Vista": 243,
+      "São João da Boa Vista": 0,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
@@ -120,7 +120,7 @@
     "nome": "AM ACC VDC REN SPEC CANI 100G",
     "imagem": null,
     "saldos_por_filial": {
-      "São João da Boa Vista": 163,
+      "São João da Boa Vista": 0,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
@@ -133,7 +133,7 @@
     "nome": "AM ACC SHN MINI JR 100G",
     "imagem": null,
     "saldos_por_filial": {
-      "São João da Boa Vista": 300,
+      "São João da Boa Vista": 0,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
@@ -146,7 +146,7 @@
     "nome": "AM ACC RENAL SMALL DOG 100G",
     "imagem": null,
     "saldos_por_filial": {
-      "São João da Boa Vista": 50,
+      "São João da Boa Vista": 0,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
@@ -159,7 +159,7 @@
     "nome": "AM ACC FHN FILHOTE CASTRADO 60G",
     "imagem": null,
     "saldos_por_filial": {
-      "São João da Boa Vista": 330,
+      "São João da Boa Vista": 0,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
@@ -172,7 +172,7 @@
     "nome": "AM ACC VDF HYPO FELINE 60 G NOVA FORMULA",
     "imagem": null,
     "saldos_por_filial": {
-      "São João da Boa Vista": 70,
+      "São João da Boa Vista": 0,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
@@ -185,7 +185,7 @@
     "nome": "AM ACC VDC HYPO SMALL DOG 100G NOVA FORMULA",
     "imagem": null,
     "saldos_por_filial": {
-      "São João da Boa Vista": 98,
+      "São João da Boa Vista": 0,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
@@ -198,7 +198,7 @@
     "nome": "AM ACC VHN F GI FIB RES FE 60G",
     "imagem": null,
     "saldos_por_filial": {
-      "São João da Boa Vista": 531,
+      "São João da Boa Vista": 0,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
@@ -211,7 +211,7 @@
     "nome": "AM ACC VDC C URINARY SD 100G",
     "imagem": null,
     "saldos_por_filial": {
-      "São João da Boa Vista": 38,
+      "São João da Boa Vista": 0,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
@@ -224,7 +224,7 @@
     "nome": "AM ACC SHN MINI AD 100G",
     "imagem": null,
     "saldos_por_filial": {
-      "São João da Boa Vista": 294,
+      "São João da Boa Vista": 0,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
@@ -237,7 +237,7 @@
     "nome": "AM ACC VDC GAST INT 100 G MOD3",
     "imagem": null,
     "saldos_por_filial": {
-      "São João da Boa Vista": 379,
+      "São João da Boa Vista": 0,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
@@ -250,33 +250,29 @@
     "nome": "LAMINA TUTOR MODELO CAO ROYAL CANIN",
     "imagem": null,
     "saldos_por_filial": {
-      "São João da Boa Vista": 606,
+      "São João da Boa Vista": 0,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
-    },
-    "data_vencimento": "",
-    "eh_amostra": false
+    }
   },
   {
     "codigo_royal": "ROYMMK2986",
     "nome": "LAMINA TUTOR MODELO GATO ROYAL CANIN",
     "imagem": null,
     "saldos_por_filial": {
-      "São João da Boa Vista": 606,
+      "São João da Boa Vista": 0,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
-    },
-    "data_vencimento": "",
-    "eh_amostra": false
+    }
   },
   {
     "codigo_royal": "ROYMMK2994",
     "nome": "AM ACC VDF RENAL FELINE 60G EAN",
     "imagem": null,
     "saldos_por_filial": {
-      "São João da Boa Vista": 400,
+      "São João da Boa Vista": 0,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
@@ -289,7 +285,7 @@
     "nome": "AM ACC VDC HYPOALLERGENIC 100 G MOD3",
     "imagem": null,
     "saldos_por_filial": {
-      "São João da Boa Vista": 171,
+      "São João da Boa Vista": 0,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
@@ -302,7 +298,7 @@
     "nome": "AM ACC VDC GASTRO PUPPY 100 G",
     "imagem": null,
     "saldos_por_filial": {
-      "São João da Boa Vista": 221,
+      "São João da Boa Vista": 0,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
@@ -315,7 +311,7 @@
     "nome": "AM ACC VDC GAST INT H FIB 100G",
     "imagem": null,
     "saldos_por_filial": {
-      "São João da Boa Vista": 317,
+      "São João da Boa Vista": 0,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
