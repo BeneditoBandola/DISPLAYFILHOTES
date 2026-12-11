@@ -461,5 +461,17 @@
     "diferenca": -317,
     "saldo_novo": 0,
     "observacao": "Estorno NF 898094 | era apenas um teste assim que ela vier normalmente eu vou relançar"
+  },
+  {
+    "data_hora": "11/12/2026 14:20",
+    "tipo_operacao": "Entrada de Estoque (+)",
+    "codigo_royal": "ROYMMK2952",
+    "display": "DISPLAY MINI CLIENTES - FILHOTES",
+    "grupo": "Royal",
+    "filial": "São João da Boa Vista",
+    "saldo_anterior": 24,
+    "diferenca": 0,
+    "saldo_novo": 24,
+    "observacao": "Grupo: Royal"
   }
 ]
