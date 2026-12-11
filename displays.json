@@ -42,5 +42,16 @@
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
     }
+  },
+  {
+    "codigo_royal": "",
+    "nome": "PLACA AQUI TEM ROYAL CANIN",
+    "imagem": "./PLACAAQUITEMROYALCANIN.jpeg",
+    "saldos_por_filial": {
+      "São João da Boa Vista": 52,
+      "São José do Rio Preto": 0,
+      "Poços de Caldas": 0,
+      "Juiz de Fora": 0
+    }
   }
 ]
