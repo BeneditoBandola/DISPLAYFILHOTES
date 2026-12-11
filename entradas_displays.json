@@ -521,5 +521,17 @@
     "diferenca": 0,
     "saldo_novo": 92,
     "observacao": "Grupo: Royal"
+  },
+  {
+    "data_hora": "11/12/2026 14:24",
+    "tipo_operacao": "Exclusão de Item",
+    "codigo_royal": "ROYMMK1032",
+    "display": "AC ACC VDF URINARY S/O 60G VALIDADE 01/02/2027",
+    "grupo": "GERAL",
+    "filial": "São João da Boa Vista",
+    "saldo_anterior": 47,
+    "diferenca": -47,
+    "saldo_novo": 0,
+    "observacao": "Item excluído do cadastro"
   }
 ]
