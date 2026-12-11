@@ -78,5 +78,41 @@
     "codigo_cliente": 24457,
     "nome_cliente": "CASA PET C LTDA",
     "observacao": "Favor enviar com o pedido este material, obrigado!"
+  },
+  {
+    "data_hora": "11/12/2026 13:55",
+    "id_recibo": "261211135533",
+    "codigo_royal": "",
+    "display": "FAIXA DE GONDOLA INSTITUCIONAL",
+    "grupo": "GERAL",
+    "quantidade": 10,
+    "filial": "São João da Boa Vista",
+    "codigo_cliente": 2194,
+    "nome_cliente": "NUTRIPLAN PRODUTOS AGROPECUARIOS LTDA",
+    "observacao": ""
+  },
+  {
+    "data_hora": "11/12/2026 13:55",
+    "id_recibo": "261211135533",
+    "codigo_royal": "",
+    "display": "PLACA AQUI TEM ROYAL CANIN",
+    "grupo": "Royal",
+    "quantidade": 1,
+    "filial": "São João da Boa Vista",
+    "codigo_cliente": 2194,
+    "nome_cliente": "NUTRIPLAN PRODUTOS AGROPECUARIOS LTDA",
+    "observacao": ""
+  },
+  {
+    "data_hora": "11/12/2026 13:55",
+    "id_recibo": "261211135533",
+    "codigo_royal": "",
+    "display": "WOOBLER A MARCA MAIS RECOMENDADA PELOS MEDICOS VETERINARIOS DO BRASIL",
+    "grupo": "GERAL",
+    "quantidade": 2,
+    "filial": "São João da Boa Vista",
+    "codigo_cliente": 2194,
+    "nome_cliente": "NUTRIPLAN PRODUTOS AGROPECUARIOS LTDA",
+    "observacao": ""
   }
 ]
