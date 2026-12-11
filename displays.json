@@ -37,7 +37,7 @@
     "nome": "FAIXA DE GONDOLA INSTITUCIONAL",
     "imagem": "./FAIXADEGONDOLAINSTITUCIONAL.jpeg",
     "saldos_por_filial": {
-      "São João da Boa Vista": 4000,
+      "São João da Boa Vista": 3980,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
@@ -48,7 +48,7 @@
     "nome": "PLACA AQUI TEM ROYAL CANIN",
     "imagem": "./PLACAAQUITEMROYALCANIN.jpeg",
     "saldos_por_filial": {
-      "São João da Boa Vista": 52,
+      "São João da Boa Vista": 51,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
@@ -59,7 +59,7 @@
     "nome": "WOOBLER A MARCA MAIS RECOMENDADA PELOS MEDICOS VETERINARIOS DO BRASIL",
     "imagem": "./WOOBLERAMARCAMAISRECOMENDADAPELOSMEDICOSVETERINARIOSDOBRASIL.jpeg",
     "saldos_por_filial": {
-      "São João da Boa Vista": 110,
+      "São João da Boa Vista": 108,
       "São José do Rio Preto": 0,
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
