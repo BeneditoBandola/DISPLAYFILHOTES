@@ -26,10 +26,10 @@
     "nome": "DISPLAY DE CHÃO FLEX 536 4B",
     "imagem": "./DISPLAY DE CHAO FLEX 536 4B.jpg",
     "saldos_por_filial": {
-      "São João da Boa Vista": 0,
-      "São José do Rio Preto": 0,
+      "São João da Boa Vista": 40,
+      "São José do Rio Preto": 1,
       "Poços de Caldas": 0,
-      "Juiz de Fora": 0
+      "Juiz de Fora": 3
     }
   }
 ]
