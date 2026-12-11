@@ -210,7 +210,6 @@ def _status_vencimento(data_vencimento):
 def _extrair_validade_de_texto(texto):
     if not texto:
         return ""
-    # Procura padrões como VAL: 10/10/2027, VENC 2027-10-10 ou DD/MM/AAAA após validade/venc
     m_br = re.search(r"(?:VAL(?:IDADE)?|VENC(?:IMENTO)?|VALID)[^\d]{0,10}(\d{2}/\d{2}/\d{4})", str(texto), re.IGNORECASE)
     if m_br:
         return m_br.group(1)
@@ -906,6 +905,58 @@ def finalizar_nota_fiscal_entrada(numero_nota, filial, data_nf_str, itens_nota, 
     if ok_disp and ok_entradas and ok_notas:
         return True, f"NF {nota_limpa} salva em {filial} ({len(itens_normalizados)} item(ns), total {total_qtd_nota} un.)!"
     return False, "A nota foi processada localmente, mas houve alerta ao gravar no GitHub."
+
+def estornar_e_excluir_nota_fiscal(indice_na_lista, observacao_estorno=""):
+    dados = carregar_e_sincronizar_displays(forcar_github=True)
+    notas = carregar_notas_json(forcar_github=True)
+    entradas = carregar_entradas_json(forcar_github=True)
+
+    if not (0 <= indice_na_lista < len(notas)):
+        return False, "Nota não encontrada para exclusão."
+
+    nota_removida = notas.pop(indice_na_lista)
+    filial_nf = str(nota_removida.get("filial", "") or "").strip()
+    num_nf = str(nota_removida.get("nota", "") or "").strip()
+    data_hora_agora = agora_br().strftime("%d/%m/%Y %H:%M")
+    obs_limpa = str(observacao_estorno or "").strip() or "Nota apagada / não recebida"
+
+    mapa_itens = {item["nome"]: item for item in dados}
+    resumo_estornos = []
+
+    for it_n in nota_removida.get("itens", []):
+        mat_nome = str(it_n.get("material_lote", "") or "").strip().upper()
+        qtd_nf = int(it_n.get("qtd", 0))
+        cod_mestre = str(it_n.get("cod_mestre", "") or "").strip().upper()
+
+        if mat_nome in mapa_itens and filial_nf in TODAS_FILIAIS:
+            item_obj = mapa_itens[mat_nome]
+            saldos_obj = item_obj.setdefault("saldos_por_filial", {f: 0 for f in TODAS_FILIAIS})
+            saldo_ant = int(saldos_obj.get(filial_nf, 0))
+            saldo_novo = max(0, saldo_ant - qtd_nf)
+            saldos_obj[filial_nf] = saldo_novo
+            diferenca_real = saldo_novo - saldo_ant
+            resumo_estornos.append(f"{mat_nome}: {saldo_ant} -> {saldo_novo}")
+
+            entradas.append({
+                "data_hora": data_hora_agora,
+                "tipo_operacao": f"Estorno NF {num_nf}",
+                "codigo_royal": cod_mestre or item_obj.get("codigo_royal", ""),
+                "display": mat_nome,
+                "filial": filial_nf,
+                "saldo_anterior": saldo_ant,
+                "diferenca": diferenca_real,
+                "saldo_novo": saldo_novo,
+                "observacao": f"Estorno NF {num_nf} | {obs_limpa}"
+            })
+
+    ok_disp = salvar_displays_json(dados, f"Estorna estoque da NF {num_nf} ({filial_nf})")
+    ok_ent = salvar_json_persistente(ARQUIVO_JSON_ENTRADAS, entradas, f"Registra estorno NF {num_nf}")
+    ok_notas = salvar_json_persistente(ARQUIVO_JSON_NOTAS, notas, f"Apaga NF {num_nf} ({filial_nf})")
+
+    if ok_disp and ok_ent and ok_notas:
+        detalhe = (" — " + " | ".join(resumo_estornos)) if resumo_estornos else ""
+        return True, f"NF {num_nf} apagada e estornada em {filial_nf}{detalhe}."
+    return False, "A nota foi removida localmente, mas houve alerta ao gravar no GitHub."
 
 def upsert_display_json(codigo_royal, nome_display, filial, saldo, caminho_imagem=None, observacao="", data_vencimento=None):
     dados = carregar_e_sincronizar_displays(forcar_github=True)
@@ -1634,6 +1685,40 @@ if tela_atual == "📊 Estoque, Amostras, NF e Saídas":
                     st.dataframe(df_itens_nf, use_container_width=True, hide_index=True)
                     _renderizar_botoes_exportacao(df_itens_nf, f"notas_fiscais_itens_{_slug_arquivo(filial_visao)}", "exp_nf_itens")
 
+            st.divider()
+            st.markdown("#### 🗑️ Apagar Nota Fiscal e Estornar Estoque")
+            opcoes_nf_indices = list(range(len(notas_atuais)))
+            idx_nf_apagar = st.selectbox(
+                "Selecione a nota para apagar:",
+                options=opcoes_nf_indices[::-1],
+                format_func=lambda i: (
+                    f"NF {notas_atuais[i].get('nota', '-')} | "
+                    f"Data: {notas_atuais[i].get('data', '-')} | "
+                    f"Filial: {notas_atuais[i].get('filial', '-')} | "
+                    f"Qtd: {notas_atuais[i].get('total_qtd', 0)}"
+                ),
+                key="sel_nf_apagar_visao"
+            )
+            obs_apagar_nf = st.text_input(
+                "Motivo para apagar a nota (Opcional):",
+                placeholder="Ex: Nota não chegou na filial / lançamento duplicado",
+                key="obs_apagar_nf_visao"
+            )
+            conf_apagar_nf = st.checkbox(
+                "Confirmo que desejo apagar esta nota e estornar as quantidades dos JSONs no GitHub",
+                key="conf_apagar_nf_visao"
+            )
+            if st.button("🗑️ Apagar Nota e Estornar JSONs", use_container_width=True, key="btn_apagar_nf_visao"):
+                if not conf_apagar_nf:
+                    st.warning("Marque a caixa de confirmação antes de apagar a nota.")
+                else:
+                    ok_ap, msg_ap = estornar_e_excluir_nota_fiscal(int(idx_nf_apagar), observacao_estorno=obs_apagar_nf)
+                    if ok_ap:
+                        st.session_state["msg_estoque_atualizado"] = f"✅ {msg_ap}"
+                    else:
+                        st.session_state["msg_estoque_atualizado"] = f"⚠️ {msg_ap}"
+                    st.rerun()
+
     with aba_v_saidas:
         if not saidas_atuais:
             st.info("Nenhuma saída registrada.")
@@ -1713,6 +1798,9 @@ if tela_atual == "📊 Estoque, Amostras, NF e Saídas":
                 st.dataframe(df_entradas_exibir, use_container_width=True, hide_index=True)
                 _renderizar_botoes_exportacao(df_entradas_exibir, f"entradas_estoque_{_slug_arquivo(filial_visao)}", "exp_entradas_visao")
 
+    if "msg_estoque_atualizado" in st.session_state:
+        alerta_sucesso(st.session_state.pop("msg_estoque_atualizado"))
+
     st.stop()
 
 # --- TELA PRINCIPAL: EMISSÃO RÁPIDA ---
@@ -1767,169 +1855,210 @@ with st.expander("🧪 Status da Persistência (GitHub) e Leitura dos JSONs"):
 if "msg_estoque_atualizado" in st.session_state:
     alerta_sucesso(st.session_state.pop("msg_estoque_atualizado"))
 
-# --- ENTRADA DE NOTA FISCAL (NF) COM IMPORTAÇÃO XML E CHAVE ---
+# --- ENTRADA DE NOTA FISCAL (NF) COM IMPORTAÇÃO XML, CHAVE E EXCLUSÃO ---
 if "itens_nf_rascunho" not in st.session_state:
     st.session_state["itens_nf_rascunho"] = []
 
-with st.expander("🧾 Entrada de Nota Fiscal (NF) — Importar XML / Chave", expanded="manter_expander_nf" in st.session_state):
-    st.markdown("#### 📄 Importar XML da NF-e (Preenche Nota, Data, Fornecedor e Todos os Itens)")
-    xml_nf_upload = st.file_uploader("Selecione o arquivo XML da nota fiscal:", type=["xml"], key="nf_xml_upload")
-    if xml_nf_upload is not None:
-        assinatura_xml = f"{xml_nf_upload.name}_{xml_nf_upload.size}"
-        if st.session_state.get("ultimo_xml_processado") != assinatura_xml:
-            dados_xml, msg_xml = _interpretar_xml_nfe(xml_nf_upload.getvalue())
-            st.session_state["ultimo_xml_processado"] = assinatura_xml
-            if not dados_xml:
-                st.warning(msg_xml)
+with st.expander("🧾 Entrada de Nota Fiscal (NF) — Importar XML / Chave / Apagar", expanded="manter_expander_nf" in st.session_state):
+    aba_nf_lancar, aba_nf_apagar = st.tabs(["➕ Lançar / Importar NF", "🗑️ Apagar Nota Lançada"])
+
+    with aba_nf_lancar:
+        st.markdown("#### 📄 Importar XML da NF-e (Preenche Nota, Data, Fornecedor e Todos os Itens)")
+        xml_nf_upload = st.file_uploader("Selecione o arquivo XML da nota fiscal:", type=["xml"], key="nf_xml_upload")
+        if xml_nf_upload is not None:
+            assinatura_xml = f"{xml_nf_upload.name}_{xml_nf_upload.size}"
+            if st.session_state.get("ultimo_xml_processado") != assinatura_xml:
+                dados_xml, msg_xml = _interpretar_xml_nfe(xml_nf_upload.getvalue())
+                st.session_state["ultimo_xml_processado"] = assinatura_xml
+                if not dados_xml:
+                    st.warning(msg_xml)
+                else:
+                    if dados_xml["numero_nota"]:
+                        st.session_state["nf_numero_input"] = dados_xml["numero_nota"]
+                    if dados_xml["data_emissao"]:
+                        st.session_state["nf_data_input"] = dados_xml["data_emissao"]
+                    if dados_xml["fornecedor"]:
+                        st.session_state["nf_forn_input"] = dados_xml["fornecedor"]
+                    if dados_xml["chave_nfe"]:
+                        st.session_state["nf_chave_input"] = dados_xml["chave_nfe"]
+                    if dados_xml["itens"]:
+                        st.session_state["itens_nf_rascunho"] = dados_xml["itens"]
+                    st.session_state["msg_estoque_atualizado"] = (
+                        f"📄 XML importado! NF {dados_xml['numero_nota'] or '-'} com "
+                        f"{len(dados_xml['itens'])} item(ns) carregado(s) na grade."
+                    )
+                    st.session_state["manter_expander_nf"] = True
+                    st.rerun()
+
+        st.markdown("#### 🔑 Preenchimento por Chave da NF-e (44 dígitos)")
+        col_ch1, col_ch2 = st.columns([3, 1])
+        with col_ch1:
+            chave_nfe_input = st.text_input(
+                "Cole a Chave de Acesso (44 dígitos):",
+                placeholder="Ex: 35261212345678000199550010009003791123456789",
+                key="nf_chave_input"
+            )
+        with col_ch2:
+            st.markdown("<br>", unsafe_allow_html=True)
+            buscar_chave_clicado = st.button("🔍 Ler Chave", use_container_width=True, key="btn_buscar_chave_nf")
+
+        if buscar_chave_clicado:
+            info_chave, msg_chave = _interpretar_chave_nfe(chave_nfe_input)
+            if not info_chave:
+                st.warning(msg_chave)
             else:
-                if dados_xml["numero_nota"]:
-                    st.session_state["nf_numero_input"] = dados_xml["numero_nota"]
-                if dados_xml["data_emissao"]:
-                    st.session_state["nf_data_input"] = dados_xml["data_emissao"]
-                if dados_xml["fornecedor"]:
-                    st.session_state["nf_forn_input"] = dados_xml["fornecedor"]
-                if dados_xml["chave_nfe"]:
-                    st.session_state["nf_chave_input"] = dados_xml["chave_nfe"]
-                if dados_xml["itens"]:
-                    st.session_state["itens_nf_rascunho"] = dados_xml["itens"]
+                st.session_state["nf_numero_input"] = info_chave["numero_nota"]
+                if info_chave["data_sugerida"]:
+                    st.session_state["nf_data_input"] = info_chave["data_sugerida"]
+                if not str(st.session_state.get("nf_forn_input", "") or "").strip():
+                    st.session_state["nf_forn_input"] = info_chave["fornecedor_sugerido"]
                 st.session_state["msg_estoque_atualizado"] = (
-                    f"📄 XML importado! NF {dados_xml['numero_nota'] or '-'} com "
-                    f"{len(dados_xml['itens'])} item(ns) carregado(s) na grade."
+                    f"🔑 Chave lida! NF: {info_chave['numero_nota']} | "
+                    f"Série: {info_chave['serie']} | Competência: {info_chave['competencia']} | "
+                    f"Emitente: {info_chave['cnpj_emitente']}. Se tiver o XML, importe acima; senão adicione os itens abaixo."
                 )
                 st.session_state["manter_expander_nf"] = True
                 st.rerun()
 
-    st.markdown("#### 🔑 Preenchimento por Chave da NF-e (44 dígitos)")
-    col_ch1, col_ch2 = st.columns([3, 1])
-    with col_ch1:
-        chave_nfe_input = st.text_input(
-            "Cole a Chave de Acesso (44 dígitos):",
-            placeholder="Ex: 35261212345678000199550010009003791123456789",
-            key="nf_chave_input"
-        )
-    with col_ch2:
-        st.markdown("<br>", unsafe_allow_html=True)
-        buscar_chave_clicado = st.button("🔍 Ler Chave", use_container_width=True, key="btn_buscar_chave_nf")
+        st.divider()
+        st.markdown("#### Dados da Nota")
+        col_nf1, col_nf2, col_nf3 = st.columns([1.5, 1.5, 1.2])
+        with col_nf1:
+            numero_nota_input = st.text_input("Nota:", placeholder="Ex: 900379 ou fict", key="nf_numero_input")
+        with col_nf2:
+            filial_nf_input = st.selectbox("Filial:", TODAS_FILIAIS, key="nf_filial_input")
+        with col_nf3:
+            data_nf_input = st.date_input("Data da Nota:", value=agora_br().date(), format="DD/MM/YYYY", key="nf_data_input")
 
-    if buscar_chave_clicado:
-        info_chave, msg_chave = _interpretar_chave_nfe(chave_nfe_input)
-        if not info_chave:
-            st.warning(msg_chave)
-        else:
-            st.session_state["nf_numero_input"] = info_chave["numero_nota"]
-            if info_chave["data_sugerida"]:
-                st.session_state["nf_data_input"] = info_chave["data_sugerida"]
-            if not str(st.session_state.get("nf_forn_input", "") or "").strip():
-                st.session_state["nf_forn_input"] = info_chave["fornecedor_sugerido"]
-            st.session_state["msg_estoque_atualizado"] = (
-                f"🔑 Chave lida! NF: {info_chave['numero_nota']} | "
-                f"Série: {info_chave['serie']} | Competência: {info_chave['competencia']} | "
-                f"Emitente: {info_chave['cnpj_emitente']}. Se tiver o XML, importe acima; senão adicione os itens abaixo."
-            )
-            st.session_state["manter_expander_nf"] = True
-            st.rerun()
+        st.markdown("#### Edição de Itens")
+        col_it1, col_it2 = st.columns([2, 1.5])
+        with col_it1:
+            mat_lote_input = st.text_input("Material/Lote:", placeholder="Ex: AM DISPLAY ou DISPLAY...", key="nf_mat_lote_input")
+        with col_it2:
+            cod_mestre_input = st.text_input("Cód. Mestre / Royal:", placeholder="Ex: ROYMMK2952", key="nf_cod_mestre_input")
 
-    st.divider()
-    st.markdown("#### Dados da Nota")
-    col_nf1, col_nf2, col_nf3 = st.columns([1.5, 1.5, 1.2])
-    with col_nf1:
-        numero_nota_input = st.text_input("Nota:", placeholder="Ex: 900379 ou fict", key="nf_numero_input")
-    with col_nf2:
-        filial_nf_input = st.selectbox("Filial:", TODAS_FILIAIS, key="nf_filial_input")
-    with col_nf3:
-        data_nf_input = st.date_input("Data da Nota:", value=agora_br().date(), format="DD/MM/YYYY", key="nf_data_input")
-
-    st.markdown("#### Edição de Itens")
-    col_it1, col_it2 = st.columns([2, 1.5])
-    with col_it1:
-        mat_lote_input = st.text_input("Material/Lote:", placeholder="Ex: AM DISPLAY ou DISPLAY...", key="nf_mat_lote_input")
-    with col_it2:
-        cod_mestre_input = st.text_input("Cód. Mestre / Royal:", placeholder="Ex: ROYMMK2952", key="nf_cod_mestre_input")
-
-    col_it3, col_it4, col_it5 = st.columns([1.8, 0.9, 1.3])
-    with col_it3:
-        forn_input = st.text_input("Forn:", placeholder="Ex: ROYAL CANIN", key="nf_forn_input")
-    with col_it4:
-        qtd_nf_input = st.number_input("Qtd:", min_value=1, step=1, value=1, key="nf_qtd_input")
-    with col_it5:
-        usar_venc_nf = st.checkbox("Informar Vencimento?", key="nf_usar_venc")
-        if usar_venc_nf:
-            venc_nf_input = st.date_input("Vencimento:", value=agora_br().date(), format="DD/MM/YYYY", key="nf_venc_input")
-        else:
-            venc_nf_input = None
-
-    if _eh_amostra(mat_lote_input, venc_nf_input):
-        _, st_v_nf = _status_vencimento(venc_nf_input)
-        st.caption(f"🧪 Identificado como **AMOSTRA** ({st_v_nf}).")
-
-    col_btn_nf1, col_btn_nf2 = st.columns([1.5, 1])
-    with col_btn_nf1:
-        if st.button("➕ ADD Item na Nota", use_container_width=True, key="btn_add_item_nf"):
-            if not mat_lote_input.strip():
-                st.warning("Informe o Material/Lote antes de adicionar.")
+        col_it3, col_it4, col_it5 = st.columns([1.8, 0.9, 1.3])
+        with col_it3:
+            forn_input = st.text_input("Forn:", placeholder="Ex: ROYAL CANIN", key="nf_forn_input")
+        with col_it4:
+            qtd_nf_input = st.number_input("Qtd:", min_value=1, step=1, value=1, key="nf_qtd_input")
+        with col_it5:
+            usar_venc_nf = st.checkbox("Informar Vencimento?", key="nf_usar_venc")
+            if usar_venc_nf:
+                venc_nf_input = st.date_input("Vencimento:", value=agora_br().date(), format="DD/MM/YYYY", key="nf_venc_input")
             else:
-                st.session_state["itens_nf_rascunho"].append({
-                    "material_lote": mat_lote_input.strip().upper(),
-                    "cod_mestre": cod_mestre_input.strip().upper(),
-                    "forn": forn_input.strip().upper(),
-                    "qtd": int(qtd_nf_input),
-                    "data_vencimento": _formatar_data_br(venc_nf_input)
-                })
+                venc_nf_input = None
+
+        if _eh_amostra(mat_lote_input, venc_nf_input):
+            _, st_v_nf = _status_vencimento(venc_nf_input)
+            st.caption(f"🧪 Identificado como **AMOSTRA** ({st_v_nf}).")
+
+        col_btn_nf1, col_btn_nf2 = st.columns([1.5, 1])
+        with col_btn_nf1:
+            if st.button("➕ ADD Item na Nota", use_container_width=True, key="btn_add_item_nf"):
+                if not mat_lote_input.strip():
+                    st.warning("Informe o Material/Lote antes de adicionar.")
+                else:
+                    st.session_state["itens_nf_rascunho"].append({
+                        "material_lote": mat_lote_input.strip().upper(),
+                        "cod_mestre": cod_mestre_input.strip().upper(),
+                        "forn": forn_input.strip().upper(),
+                        "qtd": int(qtd_nf_input),
+                        "data_vencimento": _formatar_data_br(venc_nf_input)
+                    })
+                    st.session_state["manter_expander_nf"] = True
+                    st.rerun()
+        with col_btn_nf2:
+            if st.button("🧹 Limpar Itens", use_container_width=True, key="btn_limpar_itens_nf"):
+                st.session_state["itens_nf_rascunho"] = []
                 st.session_state["manter_expander_nf"] = True
                 st.rerun()
-    with col_btn_nf2:
-        if st.button("🧹 Limpar Itens", use_container_width=True, key="btn_limpar_itens_nf"):
-            st.session_state["itens_nf_rascunho"] = []
-            st.session_state["manter_expander_nf"] = True
-            st.rerun()
 
-    rascunho = st.session_state["itens_nf_rascunho"]
-    if rascunho:
-        df_rascunho = pd.DataFrame([
-            {
-                "MATERIAL/LOTE": r["material_lote"],
-                "CÓD MESTRE": r["cod_mestre"],
-                "FORN": r["forn"],
-                "QTD": r["qtd"],
-                "VENCIMENTO": r.get("data_vencimento") or "-"
-            }
-            for r in rascunho
-        ])
-        st.dataframe(df_rascunho, use_container_width=True, hide_index=True)
+        rascunho = st.session_state["itens_nf_rascunho"]
+        if rascunho:
+            df_rascunho = pd.DataFrame([
+                {
+                    "MATERIAL/LOTE": r["material_lote"],
+                    "CÓD MESTRE": r["cod_mestre"],
+                    "FORN": r["forn"],
+                    "QTD": r["qtd"],
+                    "VENCIMENTO": r.get("data_vencimento") or "-"
+                }
+                for r in rascunho
+            ])
+            st.dataframe(df_rascunho, use_container_width=True, hide_index=True)
 
-        idx_remover = st.selectbox(
-            "Remover item da grade (opcional):",
-            options=list(range(len(rascunho))),
-            format_func=lambda i: f"#{i+1} — {rascunho[i]['material_lote']} (Qtd: {rascunho[i]['qtd']})",
-            key="nf_idx_remover"
-        )
-        if st.button("❌ REMOVER Item Selecionado", use_container_width=True, key="btn_remover_item_nf"):
-            st.session_state["itens_nf_rascunho"].pop(int(idx_remover))
-            st.session_state["manter_expander_nf"] = True
-            st.rerun()
-    else:
-        st.caption("Nenhum item adicionado à nota ainda.")
-
-    obs_nf_input = st.text_input("Observação da Nota (Opcional):", placeholder="Ex: Conferido na descarga", key="nf_obs_input")
-
-    if st.button("💾 FINALIZAR NOTA (Reflete no Estoque e JSONs)", use_container_width=True, key="btn_finalizar_nf"):
-        if not numero_nota_input.strip():
-            st.warning("Informe o número ou identificação da Nota.")
-        elif not rascunho:
-            st.warning("Adicione pelo menos um item antes de finalizar a nota.")
-        else:
-            ok_nf, msg_nf = finalizar_nota_fiscal_entrada(
-                numero_nota=numero_nota_input,
-                filial=filial_nf_input,
-                data_nf_str=data_nf_input.strftime("%d/%m/%Y"),
-                itens_nota=rascunho,
-                observacao=obs_nf_input,
-                chave_nfe=chave_nfe_input
+            idx_remover = st.selectbox(
+                "Remover item da grade (opcional):",
+                options=list(range(len(rascunho))),
+                format_func=lambda i: f"#{i+1} — {rascunho[i]['material_lote']} (Qtd: {rascunho[i]['qtd']})",
+                key="nf_idx_remover"
             )
-            st.session_state["itens_nf_rascunho"] = []
-            st.session_state["msg_estoque_atualizado"] = ("✅ " if ok_nf else "⚠️ ") + msg_nf
-            st.session_state["manter_expander_nf"] = True
-            st.rerun()
+            if st.button("❌ REMOVER Item Selecionado", use_container_width=True, key="btn_remover_item_nf"):
+                st.session_state["itens_nf_rascunho"].pop(int(idx_remover))
+                st.session_state["manter_expander_nf"] = True
+                st.rerun()
+        else:
+            st.caption("Nenhum item adicionado à nota ainda.")
+
+        obs_nf_input = st.text_input("Observação da Nota (Opcional):", placeholder="Ex: Conferido na descarga", key="nf_obs_input")
+
+        if st.button("💾 FINALIZAR NOTA (Reflete no Estoque e JSONs)", use_container_width=True, key="btn_finalizar_nf"):
+            if not numero_nota_input.strip():
+                st.warning("Informe o número ou identificação da Nota.")
+            elif not rascunho:
+                st.warning("Adicione pelo menos um item antes de finalizar a nota.")
+            else:
+                ok_nf, msg_nf = finalizar_nota_fiscal_entrada(
+                    numero_nota=numero_nota_input,
+                    filial=filial_nf_input,
+                    data_nf_str=data_nf_input.strftime("%d/%m/%Y"),
+                    itens_nota=rascunho,
+                    observacao=obs_nf_input,
+                    chave_nfe=chave_nfe_input
+                )
+                st.session_state["itens_nf_rascunho"] = []
+                st.session_state["msg_estoque_atualizado"] = ("✅ " if ok_nf else "⚠️ ") + msg_nf
+                st.session_state["manter_expander_nf"] = True
+                st.rerun()
+
+    with aba_nf_apagar:
+        if not notas_atuais:
+            st.info("Nenhuma nota fiscal lançada para apagar.")
+        else:
+            opcoes_nf_exp = list(range(len(notas_atuais)))
+            idx_nf_exp = st.selectbox(
+                "Selecione a nota fiscal para apagar e estornar:",
+                options=opcoes_nf_exp[::-1],
+                format_func=lambda i: (
+                    f"NF {notas_atuais[i].get('nota', '-')} | "
+                    f"Data: {notas_atuais[i].get('data', '-')} | "
+                    f"Filial: {notas_atuais[i].get('filial', '-')} | "
+                    f"Qtd: {notas_atuais[i].get('total_qtd', 0)}"
+                ),
+                key="sel_nf_apagar_exp"
+            )
+            nota_sel_preview = notas_atuais[int(idx_nf_exp)]
+            itens_prev_str = ", ".join([f"{it.get('qtd', 0)}x {it.get('material_lote', '')}" for it in nota_sel_preview.get("itens", [])])
+            st.caption(f"Itens que serão estornados de **{nota_sel_preview.get('filial', '-')}**: {itens_prev_str or '-'}")
+
+            obs_nf_exp_apagar = st.text_input(
+                "Motivo para apagar a nota (Opcional):",
+                placeholder="Ex: Nota ainda não chegou na filial / lançamento duplicado",
+                key="obs_apagar_nf_exp"
+            )
+            conf_nf_exp_apagar = st.checkbox(
+                "Confirmo que desejo apagar esta nota e estornar os saldos nos JSONs no GitHub",
+                key="conf_apagar_nf_exp"
+            )
+            if st.button("🗑️ Apagar Nota e Estornar Tudo dos JSONs", use_container_width=True, key="btn_apagar_nf_exp"):
+                if not conf_nf_exp_apagar:
+                    st.warning("Marque a caixa de confirmação antes de apagar a nota.")
+                else:
+                    ok_ap_e, msg_ap_e = estornar_e_excluir_nota_fiscal(int(idx_nf_exp), observacao_estorno=obs_nf_exp_apagar)
+                    st.session_state["msg_estoque_atualizado"] = ("✅ " if ok_ap_e else "⚠️ ") + msg_ap_e
+                    st.session_state["manter_expander_nf"] = True
+                    st.rerun()
 
 # --- CADASTRAR DISPLAY, ATUALIZAR ESTOQUE / FOTO, EXCLUIR E PRESETS DE E-MAIL ---
 with st.expander("📋 Cadastrar Display, Amostra, Estoque, Foto, Exclusão e Presets", expanded="manter_expander_estoque" in st.session_state):
