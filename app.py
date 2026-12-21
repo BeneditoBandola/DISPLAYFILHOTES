@@ -10,6 +10,9 @@ import re
 import io
 import time
 import base64
+import gzip
+import shutil
+import tempfile
 import unicodedata
 from difflib import SequenceMatcher
 import requests
@@ -642,6 +645,169 @@ def _interpretar_chave_nfe(chave_raw):
         pass
 
     return resultado, "OK"
+
+
+# --- DOWNLOAD DO XML DA NF-E PELA CHAVE COM CERTIFICADO A1 (SEFAZ DF-e) ---
+def _validar_chave_nfe_dv(chave_raw):
+    """Valida 44 dígitos + dígito verificador módulo 11. Retorna (chave, erro)."""
+    chave = re.sub(r"\D+", "", str(chave_raw or ""))
+    if len(chave) != 44:
+        return "", "A chave de acesso da NF-e deve conter exatamente 44 dígitos numéricos."
+    soma = 0
+    peso = 2
+    for digito in reversed(chave[:43]):
+        soma += int(digito) * peso
+        peso = peso + 1 if peso < 9 else 2
+    resto = soma % 11
+    dv_calculado = 0 if resto in (0, 1) else 11 - resto
+    if dv_calculado != int(chave[43]):
+        return "", "O dígito verificador da chave não confere. Confira se copiou a chave inteira, sem trocar nenhum número."
+    return chave, ""
+
+def _extrair_cnpj_do_certificado(certificado):
+    # Procura o CNPJ de 14 dígitos dentro do certificado ICP-Brasil:
+    # 1) SAN otherName OID 2.16.76.1.3.3 (campo oficial do CNPJ);
+    # 2) serialNumber do subject; 3) CN no formato "EMPRESA:CNPJ".
+    try:
+        from cryptography.x509 import SubjectAlternativeName, OtherName
+        from cryptography.x509.oid import ObjectIdentifier
+        san = certificado.extensions.get_extension_for_class(SubjectAlternativeName).value
+        for nome in san.get_values_for_type(OtherName):
+            if nome.type_id == ObjectIdentifier("2.16.76.1.3.3"):
+                digitos = re.sub(r"\D", "", nome.value.decode("latin1", "ignore"))
+                if len(digitos) >= 14:
+                    return digitos[-14:]
+    except Exception:
+        pass
+    for atributo in certificado.subject:
+        digitos = re.sub(r"\D", "", str(atributo.value))
+        if len(digitos) == 14:
+            return digitos
+        if ":" in str(atributo.value):
+            digitos = re.sub(r"\D", "", str(atributo.value).split(":")[-1])
+            if len(digitos) == 14:
+                return digitos
+    return ""
+
+def _baixar_xml_nfe_pela_chave(chave, cert_bytes, senha_cert):
+    """Baixa o XML completo da NF-e na Distribuição DF-e da SEFAZ.
+    Retorna (bytes_do_xml, "") ou (None, mensagem_de_erro).
+    A senha e os bytes do certificado são usados só nesta chamada,
+    em memória; nada é gravado em arquivo, json, GitHub ou log."""
+    try:
+        from cryptography.hazmat.primitives.serialization import (
+            Encoding, PrivateFormat, NoEncryption, pkcs12,
+        )
+    except ImportError:
+        return None, (
+            "Falta a biblioteca 'cryptography' no servidor. Adicione a linha "
+            "cryptography no arquivo requirements.txt do app no Streamlit Cloud "
+            "e reinicie o app (Reboot)."
+        )
+    try:
+        chave_privada, certificado, cadeia = pkcs12.load_key_and_certificates(
+            cert_bytes, senha_cert.encode("utf-8")
+        )
+    except ValueError:
+        return None, "Certificado inválido ou senha do certificado errada. Confira e tente de novo."
+    if chave_privada is None or certificado is None:
+        return None, "Esse arquivo não contém chave privada de certificado A1. Selecione o arquivo .pfx da empresa."
+    # O CNPJ interessado tem que ser o da empresa dona do certificado
+    # (destinatária da nota), NÃO o que está na chave, que é o do
+    # emitente/fornecedor. Usar o da chave gera o cStat 593 da SEFAZ.
+    # Como o certificado é um só para matriz e filiais (mesmo CNPJ-base),
+    # ele serve para baixar notas de qualquer filial.
+    cnpj_interessado = _extrair_cnpj_do_certificado(certificado)
+    if not cnpj_interessado:
+        return None, "Não consegui ler o CNPJ dentro do certificado. Confira se é o certificado A1 da empresa."
+    cuf_autor = chave[:2]
+    envelope = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<soap12:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
+        'xmlns:xsd="http://www.w3.org/2001/XMLSchema" '
+        'xmlns:soap12="http://www.w3.org/2003/05/soap-envelope">'
+        '<soap12:Body>'
+        '<nfeDistDFeInteresse xmlns="http://www.portalfiscal.inf.br/nfe/wsdl/NFeDistribuicaoDFe">'
+        '<nfeDadosMsg>'
+        '<distDFeInt xmlns="http://www.portalfiscal.inf.br/nfe" versao="1.01">'
+        '<tpAmb>1</tpAmb>'
+        f'<cUFAutor>{cuf_autor}</cUFAutor>'
+        f'<CNPJ>{cnpj_interessado}</CNPJ>'
+        f'<consChNFe><chNFe>{chave}</chNFe></consChNFe>'
+        '</distDFeInt>'
+        '</nfeDadosMsg>'
+        '</nfeDistDFeInteresse>'
+        '</soap12:Body>'
+        '</soap12:Envelope>'
+    )
+    pasta_temp = tempfile.mkdtemp(prefix="nfe_cert_")
+    arq_cert = os.path.join(pasta_temp, "cert.pem")
+    arq_chave = os.path.join(pasta_temp, "key.pem")
+    try:
+        with open(arq_cert, "wb") as f:
+            f.write(certificado.public_bytes(Encoding.PEM))
+            for extra in (cadeia or []):
+                f.write(extra.public_bytes(Encoding.PEM))
+        with open(arq_chave, "wb") as f:
+            f.write(chave_privada.private_bytes(Encoding.PEM, PrivateFormat.TraditionalOpenSSL, NoEncryption()))
+        try:
+            os.chmod(arq_chave, 0o600)
+        except Exception:
+            pass
+        try:
+            resposta = requests.post(
+                "https://www1.nfe.fazenda.gov.br/NFeDistribuicaoDFe/NFeDistribuicaoDFe.asmx",
+                data=envelope.encode("utf-8"),
+                headers={
+                    "Content-Type": "application/soap+xml; charset=utf-8",
+                    "SOAPAction": "http://www.portalfiscal.inf.br/nfe/wsdl/NFeDistribuicaoDFe/nfeDistDFeInteresse",
+                },
+                cert=(arq_cert, arq_chave),
+                timeout=60,
+            )
+        except requests.exceptions.SSLError:
+            return None, "A SEFAZ recusou a conexão com esse certificado. Confira se é o A1 da empresa dona da nota e se ele está válido."
+        except requests.exceptions.RequestException as e:
+            return None, f"Falha de conexão com a SEFAZ: {e}"
+    finally:
+        shutil.rmtree(pasta_temp, ignore_errors=True)
+    if resposta.status_code != 200:
+        return None, f"A SEFAZ respondeu com erro HTTP {resposta.status_code}. Tente novamente em alguns minutos."
+    try:
+        raiz = ET.fromstring(resposta.content)
+    except Exception:
+        return None, "A SEFAZ respondeu algo que não consegui ler. Tente novamente em alguns minutos."
+
+    def _texto_local(tag_alvo):
+        for el in raiz.iter():
+            if el.tag.split("}")[-1] == tag_alvo and (el.text or "").strip():
+                return (el.text or "").strip()
+        return ""
+
+    cstat = _texto_local("cStat")
+    xmotivo = _texto_local("xMotivo")
+    if cstat == "137":
+        return None, "A SEFAZ não localizou documento para essa chave com esse certificado (cStat 137). Confira a chave e se o certificado é da empresa envolvida na nota."
+    if cstat == "656":
+        return None, "Consumo indevido na SEFAZ (cStat 656): muitas consultas seguidas. Aguarde cerca de 1 hora antes de tentar de novo."
+    if cstat == "593":
+        return None, "A SEFAZ recusou porque o CNPJ consultado difere do CNPJ do certificado (cStat 593). Confira se o certificado é o da empresa destinatária da nota."
+    if cstat != "138":
+        return None, f"A SEFAZ retornou cStat {cstat or '?'}: {xmotivo or 'sem detalhe'}"
+    for doc in raiz.iter():
+        if doc.tag.split("}")[-1] != "docZip" or not doc.text:
+            continue
+        try:
+            conteudo = gzip.decompress(base64.b64decode(doc.text.strip()))
+        except Exception:
+            continue
+        if b"infNFe" in conteudo:
+            return conteudo, ""
+    return None, (
+        "A SEFAZ retornou só o resumo da nota, sem o XML completo. Isso acontece "
+        "quando ainda falta a manifestação do destinatário (ciência/confirmação "
+        "da operação) para liberar o XML."
+    )
 
 
 # --- PERSISTÊNCIA SEGURA VIA API DO GITHUB + DISCO LOCAL (COM CACHE E RETRY) ---
@@ -2418,6 +2584,69 @@ elif menu_ativo == "2. Entrada de Nota Fiscal (NF)":
                     f"Emitente: {info_chave['cnpj_emitente']}. Se tiver o XML, importe acima; senão adicione os itens abaixo."
                 )
                 st.rerun()
+
+        st.markdown("##### ⬇️ Baixar o XML direto da SEFAZ pela chave (certificado A1)")
+        st.caption(
+            "Cole a chave acima, envie o certificado A1 (.pfx) da empresa e digite a senha dele. "
+            "O programa baixa o XML da SEFAZ e já preenche nota, data, fornecedor e itens. "
+            "A senha e o certificado são usados só nesta consulta e não ficam salvos."
+        )
+        col_cert1, col_cert2 = st.columns([2, 1])
+        with col_cert1:
+            cert_a1_upload = st.file_uploader(
+                "Certificado A1 da empresa (.pfx ou .p12):",
+                type=["pfx", "p12"],
+                key="nf_cert_a1_upload",
+            )
+        with col_cert2:
+            senha_cert_input = st.text_input(
+                "Senha do certificado:",
+                type="password",
+                key="nf_cert_senha_input",
+            )
+        baixar_xml_clicado = st.button(
+            "⬇️ Baixar e ler XML pela chave",
+            use_container_width=True,
+            key="btn_baixar_xml_chave_nf",
+        )
+
+        if baixar_xml_clicado:
+            chave_validada, erro_chave = _validar_chave_nfe_dv(chave_nfe_input)
+            if erro_chave:
+                st.warning(erro_chave)
+            elif cert_a1_upload is None:
+                st.warning("Envie o arquivo do certificado A1 (.pfx) da empresa para baixar o XML.")
+            elif not senha_cert_input:
+                st.warning("Digite a senha do certificado (ela é usada só agora e não fica salva).")
+            else:
+                with st.spinner("Consultando a SEFAZ e baixando o XML da nota..."):
+                    xml_baixado, erro_download = _baixar_xml_nfe_pela_chave(
+                        chave_validada,
+                        cert_a1_upload.getvalue(),
+                        senha_cert_input,
+                    )
+                if erro_download:
+                    st.warning(erro_download)
+                else:
+                    dados_xml, msg_xml = _interpretar_xml_nfe(xml_baixado)
+                    if not dados_xml:
+                        st.warning(msg_xml)
+                    else:
+                        if dados_xml["numero_nota"]:
+                            st.session_state["nf_numero_input"] = dados_xml["numero_nota"]
+                        if dados_xml["data_emissao"]:
+                            st.session_state["nf_data_input"] = dados_xml["data_emissao"]
+                        if dados_xml["fornecedor"]:
+                            st.session_state["nf_forn_input"] = dados_xml["fornecedor"]
+                        st.session_state["nf_chave_input"] = dados_xml["chave_nfe"] or chave_validada
+                        if dados_xml["itens"]:
+                            st.session_state["itens_nf_rascunho"] = dados_xml["itens"]
+                        st.session_state["msg_estoque_atualizado"] = (
+                            f"⬇️ XML baixado da SEFAZ! NF {dados_xml['numero_nota'] or '-'} com "
+                            f"{len(dados_xml['itens'])} item(ns) carregado(s) na grade. "
+                            "Confira a filial e os itens antes de finalizar."
+                        )
+                        st.rerun()
 
         st.divider()
         st.markdown("#### Dados da Nota")
