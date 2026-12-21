@@ -2638,7 +2638,10 @@ elif menu_ativo == "2. Entrada de Nota Fiscal (NF)":
                             st.session_state["nf_data_input"] = dados_xml["data_emissao"]
                         if dados_xml["fornecedor"]:
                             st.session_state["nf_forn_input"] = dados_xml["fornecedor"]
-                        st.session_state["nf_chave_input"] = dados_xml["chave_nfe"] or chave_validada
+                        # Nao mexer em nf_chave_input aqui: esse campo ja foi criado
+                        # nesta execucao e o Streamlit proibe alterar o valor dele
+                        # depois (StreamlitWidgetAlreadyInstantiatedError). A chave
+                        # ja esta no campo, foi ela que baixou o XML.
                         if dados_xml["itens"]:
                             st.session_state["itens_nf_rascunho"] = dados_xml["itens"]
                         st.session_state["msg_estoque_atualizado"] = (
