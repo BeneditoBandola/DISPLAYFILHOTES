@@ -14,6 +14,9 @@ import gzip
 import shutil
 import tempfile
 import unicodedata
+import copy
+import hashlib
+from concurrent.futures import ThreadPoolExecutor
 from difflib import SequenceMatcher
 import requests
 import smtplib
@@ -847,15 +850,15 @@ def _escrever_bytes_atomico(caminho_arquivo, conteudo_bytes):
         os.fsync(f.fileno())
     os.replace(tmp_path, caminho_final)
 
-def _enviar_bytes_github(caminho_repo, conteudo_bytes, mensagem_commit, tentativas=3):
-    token, repo, branch = _github_config()
+def _enviar_bytes_github(caminho_repo, conteudo_bytes, mensagem_commit, tentativas=3, _config=None, _session=None):
+    token, repo, branch = _config if _config is not None else _github_config()
     if not token or not repo:
         return False, "GITHUB_TOKEN ou GITHUB_REPO não configurados nos Secrets."
 
     caminho_api = caminho_repo.replace("\\", "/").lstrip("./")
     url = f"https://api.github.com/repos/{repo}/contents/{caminho_api}"
     headers = _github_headers(token)
-    session = _get_http_session()
+    session = _session if _session is not None else _get_http_session()
 
     ultimo_erro = "Erro desconhecido"
     for tentativa in range(tentativas):
@@ -930,26 +933,64 @@ def _ler_json_github_cacheado(caminho_arquivo, repo, branch):
             return None, "json_invalido"
     return None, status
 
+# Cache dos JSONs na sessão: evita reler do GitHub a cada rerun (digitar/clicar).
+# Guardamos cópia profunda e devolvemos cópia profunda, para quem chama poder
+# mutar os dados sem contaminar o cache. Mesmo prazo de frescor de antes (120s).
+_CACHE_JSON_TTL_SEG = 120
+
+def _cache_json_sessao():
+    return st.session_state.setdefault("_cache_json_sessao", {})
+
+def _cache_json_guardar(caminho_arquivo, dados):
+    _cache_json_sessao()[caminho_arquivo] = (time.time(), copy.deepcopy(dados))
+
+def _cache_json_obter(caminho_arquivo):
+    entrada = _cache_json_sessao().get(caminho_arquivo)
+    if entrada and (time.time() - entrada[0]) < _CACHE_JSON_TTL_SEG:
+        return True, copy.deepcopy(entrada[1])
+    return False, None
+
 def _limpar_caches_github():
     _ler_json_github_cacheado.clear()
     _baixar_imagem_github_se_faltar.clear()
+    _caminhos_repo_github.clear()
     carregar_coordenadas_clientes_xlsx.clear()
+    st.session_state.pop("_cache_json_sessao", None)
+    st.session_state.pop("_indice_imagens_locais", None)
+    st.session_state.pop("_cache_normalizacao_displays", None)
 
 def carregar_json_persistente(caminho_arquivo, padrao, forcar_github=False):
-    if forcar_github:
-        _ler_json_github_cacheado.clear()
+    if not forcar_github:
+        achou, dados_cache = _cache_json_obter(caminho_arquivo)
+        if achou:
+            return dados_cache
 
     if github_ativo():
         _, repo, branch = _github_config()
-        dados_gh, status = _ler_json_github_cacheado(caminho_arquivo, repo, branch)
-        if status == "ok" and dados_gh is not None:
-            return dados_gh
+        if forcar_github:
+            # Busca fresco só deste arquivo, sem limpar o cache dos outros.
+            conteudo_bytes, status = _ler_bytes_github_direto(caminho_arquivo)
+            if status == "ok" and conteudo_bytes is not None:
+                try:
+                    dados_gh = json.loads(conteudo_bytes.decode("utf-8"))
+                    _escrever_bytes_atomico(caminho_arquivo, conteudo_bytes)
+                    _cache_json_guardar(caminho_arquivo, dados_gh)
+                    return dados_gh
+                except Exception:
+                    pass
+        else:
+            dados_gh, status = _ler_json_github_cacheado(caminho_arquivo, repo, branch)
+            if status == "ok" and dados_gh is not None:
+                _cache_json_guardar(caminho_arquivo, dados_gh)
+                return copy.deepcopy(dados_gh)
 
     caminho_disco = _caminho_local(caminho_arquivo)
     if os.path.exists(caminho_disco):
         try:
             with open(caminho_disco, "r", encoding="utf-8") as f:
-                return json.load(f)
+                dados_disco = json.load(f)
+            _cache_json_guardar(caminho_arquivo, dados_disco)
+            return dados_disco
         except Exception:
             return padrao
 
@@ -959,7 +1000,8 @@ def salvar_json_persistente(caminho_arquivo, dados, mensagem_commit):
     texto_json = json.dumps(dados, ensure_ascii=False, indent=2)
     conteudo_bytes = texto_json.encode("utf-8")
     _escrever_bytes_atomico(caminho_arquivo, conteudo_bytes)
-    _ler_json_github_cacheado.clear()
+    # Atualiza o cache com o dado recém-gravado em vez de limpar tudo e reler.
+    _cache_json_guardar(caminho_arquivo, dados)
 
     if github_ativo():
         ok, detalhe = _enviar_bytes_github(caminho_arquivo, conteudo_bytes, mensagem_commit)
@@ -968,6 +1010,38 @@ def salvar_json_persistente(caminho_arquivo, dados, mensagem_commit):
             return False
         return True
     return True
+
+def salvar_jsons_persistentes_paralelo(itens):
+    # Grava vários JSONs (arquivos diferentes) com os uploads ao GitHub em
+    # paralelo. Escrita local e alertas ficam na thread principal, na mesma
+    # ordem de antes; as threads só fazem rede, sem tocar na tela do Streamlit.
+    preparados = []
+    for caminho_arquivo, dados, mensagem_commit in itens:
+        conteudo_bytes = json.dumps(dados, ensure_ascii=False, indent=2).encode("utf-8")
+        _escrever_bytes_atomico(caminho_arquivo, conteudo_bytes)
+        _cache_json_guardar(caminho_arquivo, dados)
+        preparados.append((caminho_arquivo, conteudo_bytes, mensagem_commit))
+
+    if not github_ativo():
+        return [True] * len(preparados)
+
+    config = _github_config()
+    def _enviar(item):
+        caminho_arquivo, conteudo_bytes, mensagem_commit = item
+        return _enviar_bytes_github(
+            caminho_arquivo, conteudo_bytes, mensagem_commit,
+            _config=config, _session=requests.Session(),
+        )
+
+    with ThreadPoolExecutor(max_workers=len(preparados)) as executor:
+        resultados = list(executor.map(_enviar, preparados))
+
+    oks = []
+    for (ok, detalhe) in resultados:
+        if not ok:
+            alerta_erro(f"❌ ATENÇÃO: Salvo localmente, mas falhou ao gravar no GitHub ({detalhe}).")
+        oks.append(ok)
+    return oks
 
 
 # --- JSON DEDICADO DE COORDENADAS DE CLIENTES ---
@@ -1011,61 +1085,96 @@ def _normalizar_nome_comparacao(texto):
     sem_acentos = "".join(ch for ch in sem_acentos if not unicodedata.combining(ch))
     return re.sub(r"[^A-Za-z0-9]+", "", sem_acentos).upper()
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=3600, show_spinner=False)
+def _caminhos_repo_github(repo, branch):
+    # Lista os arquivos do repositório numa consulta só, para saber se a foto
+    # existe no GitHub sem tentar 12 combinações de pasta/extensão por produto.
+    token, _, _ = _github_config()
+    if not token or not repo:
+        return None
+    try:
+        resp = _get_http_session().get(
+            f"https://api.github.com/repos/{repo}/git/trees/{branch}",
+            headers=_github_headers(token), params={"recursive": "1"}, timeout=15,
+        )
+        if resp.status_code != 200:
+            return None
+        dados_tree = resp.json()
+        if dados_tree.get("truncated"):
+            return None
+        return tuple(
+            item.get("path", "") for item in dados_tree.get("tree", [])
+            if item.get("type") == "blob"
+        )
+    except Exception:
+        return None
+
+@st.cache_data(ttl=3600, show_spinner=False)
 def _baixar_imagem_github_se_faltar(nome_base, repo, branch):
     if not github_ativo() or not nome_base:
         return None
-    for pasta in ["", f"{PASTA_IMAGENS}/"]:
-        for ext in [".png", ".jpg", ".jpeg", ".PNG", ".JPG", ".JPEG"]:
-            caminho_repo = f"{pasta}{nome_base}{ext}"
-            caminho_local_img = _caminho_local(caminho_repo)
-            if os.path.exists(caminho_local_img):
-                return caminho_local_img
-            conteudo, status = _ler_bytes_github_direto(caminho_repo)
-            if status == "ok" and conteudo:
-                _escrever_bytes_atomico(caminho_repo, conteudo)
-                return caminho_local_img
+    candidatos = [
+        f"{pasta}{nome_base}{ext}"
+        for pasta in ["", f"{PASTA_IMAGENS}/"]
+        for ext in [".png", ".jpg", ".jpeg", ".PNG", ".JPG", ".JPEG"]
+    ]
+    caminhos_repo = _caminhos_repo_github(repo, branch)
+    if caminhos_repo is not None:
+        existentes = set(caminhos_repo)
+        candidatos = [c for c in candidatos if c in existentes]
+        if not candidatos:
+            return None
+    for caminho_repo in candidatos:
+        caminho_local_img = _caminho_local(caminho_repo)
+        if os.path.exists(caminho_local_img):
+            return caminho_local_img
+        conteudo, status = _ler_bytes_github_direto(caminho_repo)
+        if status == "ok" and conteudo:
+            _escrever_bytes_atomico(caminho_repo, conteudo)
+            return caminho_local_img
     return None
+
+def _indice_imagens_locais():
+    # Índice das fotos locais montado uma vez (vale por 60s na sessão), em vez
+    # de varrer as pastas com listdir para cada produto a cada rerun.
+    guardado = st.session_state.get("_indice_imagens_locais")
+    if guardado and (time.time() - guardado[0]) < 60:
+        return guardado[1]
+    indice = {}
+    for pasta in [PASTA_APP, _caminho_local(PASTA_IMAGENS)]:
+        if not os.path.isdir(pasta):
+            continue
+        for arq in os.listdir(pasta):
+            caminho = os.path.join(pasta, arq)
+            if not os.path.isfile(caminho):
+                continue
+            nome_sem_ext, ext = os.path.splitext(arq)
+            if ext.lower() not in [".png", ".jpg", ".jpeg"]:
+                continue
+            # Primeira pasta/extensão encontrada vence, como na busca antiga.
+            indice.setdefault(nome_sem_ext.upper(), caminho)
+            indice.setdefault(_normalizar_nome_comparacao(nome_sem_ext), caminho)
+    st.session_state["_indice_imagens_locais"] = (time.time(), indice)
+    return indice
 
 def _resolver_imagem_por_codigo_royal(codigo_royal, nome_display=None):
     codigo_limpo = str(codigo_royal or "").strip().upper()
-    extensoes_validas = [".png", ".jpg", ".jpeg"]
-    pastas_busca = [PASTA_APP, _caminho_local(PASTA_IMAGENS)]
     _, repo, branch = _github_config()
+    indice = _indice_imagens_locais()
 
     if codigo_limpo:
-        for base in [_caminho_local(codigo_limpo), _caminho_local(os.path.join(PASTA_IMAGENS, codigo_limpo))]:
-            for ext in [".png", ".jpg", ".jpeg", ".PNG", ".JPG", ".JPEG"]:
-                caminho = f"{base}{ext}"
-                if os.path.exists(caminho) and os.path.isfile(caminho):
-                    nome_sem_ext = os.path.splitext(os.path.basename(caminho))[0].upper()
-                    if nome_sem_ext == codigo_limpo:
-                        return caminho
-
-        for pasta in pastas_busca:
-            if os.path.isdir(pasta):
-                for arq in os.listdir(pasta):
-                    caminho = os.path.join(pasta, arq)
-                    if os.path.isfile(caminho):
-                        nome_sem_ext, ext = os.path.splitext(arq)
-                        if ext.lower() in extensoes_validas and nome_sem_ext.upper() == codigo_limpo:
-                            return caminho
-
+        caminho_local = indice.get(codigo_limpo)
+        if caminho_local:
+            return caminho_local
         img_gh = _baixar_imagem_github_se_faltar(codigo_limpo, repo, branch)
         if img_gh:
             return img_gh
 
     nome_norm = _normalizar_nome_comparacao(nome_display)
     if nome_norm:
-        for pasta in pastas_busca:
-            if os.path.isdir(pasta):
-                for arq in os.listdir(pasta):
-                    caminho = os.path.join(pasta, arq)
-                    if os.path.isfile(caminho):
-                        nome_sem_ext, ext = os.path.splitext(arq)
-                        if ext.lower() in extensoes_validas and _normalizar_nome_comparacao(nome_sem_ext) == nome_norm:
-                            return caminho
-
+        caminho_local = indice.get(nome_norm)
+        if caminho_local:
+            return caminho_local
         img_gh_nome = _baixar_imagem_github_se_faltar(nome_norm, repo, branch)
         if img_gh_nome:
             return img_gh_nome
@@ -1092,7 +1201,7 @@ def _estrutura_padrao_item(nome, codigo_royal="", saldo_inicial=0, filial_inicia
         "eh_amostra": _eh_amostra(nome_upper, venc_str, forcar_amostra=forcar_amostra)
     }
 
-def _normalizar_dados_json(dados):
+def _normalizar_dados_json_sem_cache(dados):
     if not isinstance(dados, list):
         dados = []
     normalizados = []
@@ -1130,6 +1239,23 @@ def _normalizar_dados_json(dados):
             normalizados.append(normalizado)
     return normalizados
 
+def _normalizar_dados_json(dados):
+    # Normalizar todos os displays (com busca de foto de cada um) a cada rerun
+    # era um dos maiores custos. Cache por conteúdo do JSON bruto, devolvendo
+    # cópia profunda para quem chama poder mutar sem contaminar o cache.
+    try:
+        chave = hashlib.sha256(
+            json.dumps(dados, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
+        ).hexdigest()
+    except Exception:
+        return _normalizar_dados_json_sem_cache(dados)
+    guardado = st.session_state.get("_cache_normalizacao_displays")
+    if guardado and guardado[0] == chave and (time.time() - guardado[1]) < 300:
+        return copy.deepcopy(guardado[2])
+    normalizados = _normalizar_dados_json_sem_cache(dados)
+    st.session_state["_cache_normalizacao_displays"] = (chave, time.time(), copy.deepcopy(normalizados))
+    return normalizados
+
 def salvar_displays_json(dados, mensagem_commit="Atualiza displays.json via Emissão de Recibos MPDV"):
     return salvar_json_persistente(ARQUIVO_JSON_DISPLAYS, dados, mensagem_commit)
 
@@ -1156,6 +1282,9 @@ def salvar_imagem_upload(uploaded_file, codigo_royal, nome_display=None):
     conteudo_bytes = uploaded_file.getbuffer().tobytes()
     _escrever_bytes_atomico(caminho_rel, conteudo_bytes)
     _baixar_imagem_github_se_faltar.clear()
+    _caminhos_repo_github.clear()
+    st.session_state.pop("_indice_imagens_locais", None)
+    st.session_state.pop("_cache_normalizacao_displays", None)
 
     if github_ativo():
         ok, detalhe = _enviar_bytes_github(
@@ -1388,9 +1517,16 @@ def finalizar_nota_fiscal_entrada(numero_nota, filial, data_nf_str, itens_nota, 
 
     notas.append(registro_nf)
 
-    ok_disp = salvar_displays_json(dados, f"Entrada NF {nota_limpa} - {filial}")
-    ok_entradas = registrar_movimentacoes_entrada_em_lote(registros_entrada, f"Registra itens NF {nota_limpa} ({filial})")
-    ok_notas = salvar_json_persistente(ARQUIVO_JSON_NOTAS, notas, f"Registra NF {nota_limpa} - {filial}")
+    itens_salvar = [(ARQUIVO_JSON_DISPLAYS, dados, f"Entrada NF {nota_limpa} - {filial}")]
+    if registros_entrada:
+        entradas_atuais_nf = carregar_entradas_json(forcar_github=True)
+        entradas_atuais_nf.extend(registros_entrada)
+        itens_salvar.append((ARQUIVO_JSON_ENTRADAS, entradas_atuais_nf, f"Registra itens NF {nota_limpa} ({filial})"))
+    itens_salvar.append((ARQUIVO_JSON_NOTAS, notas, f"Registra NF {nota_limpa} - {filial}"))
+    oks_salvar = salvar_jsons_persistentes_paralelo(itens_salvar)
+    ok_disp = oks_salvar[0]
+    ok_entradas = oks_salvar[1] if registros_entrada else True
+    ok_notas = oks_salvar[-1]
 
     if ok_disp and ok_entradas and ok_notas:
         return True, f"NF {nota_limpa} salva em {filial} ({len(itens_normalizados)} item(ns), total {total_qtd_nota} un.)!"
@@ -1459,9 +1595,11 @@ def estornar_e_excluir_nota_fiscal(indice_na_lista, observacao_estorno=""):
                 "observacao": f"Estorno NF {num_nf} | {obs_limpa}"
             })
 
-    ok_disp = salvar_displays_json(dados, f"Estorna estoque da NF {num_nf} ({filial_nf})")
-    ok_ent = salvar_json_persistente(ARQUIVO_JSON_ENTRADAS, entradas, f"Registra estorno NF {num_nf}")
-    ok_notas = salvar_json_persistente(ARQUIVO_JSON_NOTAS, notas, f"Apaga NF {num_nf} ({filial_nf})")
+    ok_disp, ok_ent, ok_notas = salvar_jsons_persistentes_paralelo([
+        (ARQUIVO_JSON_DISPLAYS, dados, f"Estorna estoque da NF {num_nf} ({filial_nf})"),
+        (ARQUIVO_JSON_ENTRADAS, entradas, f"Registra estorno NF {num_nf}"),
+        (ARQUIVO_JSON_NOTAS, notas, f"Apaga NF {num_nf} ({filial_nf})"),
+    ])
 
     if ok_disp and ok_ent and ok_notas:
         detalhe = (" — " + " | ".join(resumo_estornos)) if resumo_estornos else ""
@@ -1682,12 +1820,10 @@ def processar_envio_real_em_lote(itens_solicitados, filial_selecionada, data_hor
             "observacao": observacao.strip()
         })
 
-    ok_disp = salvar_displays_json(dados, f"Baixa estoque recibo {id_recibo} ({filial_selecionada})")
-    ok_saidas = salvar_json_persistente(
-        ARQUIVO_JSON_SAIDAS,
-        saidas,
-        f"Registra saída recibo {id_recibo} - {nome_cliente}"
-    )
+    ok_disp, ok_saidas = salvar_jsons_persistentes_paralelo([
+        (ARQUIVO_JSON_DISPLAYS, dados, f"Baixa estoque recibo {id_recibo} ({filial_selecionada})"),
+        (ARQUIVO_JSON_SAIDAS, saidas, f"Registra saída recibo {id_recibo} - {nome_cliente}"),
+    ])
     return ok_disp and ok_saidas, resumo_saldos
 
 def obter_item_display(dados_displays, nome_display):
@@ -2265,11 +2401,13 @@ st.divider()
 
 dados_displays = carregar_e_sincronizar_displays()
 lista_displays = [item["nome"] for item in dados_displays]
-presets_email = carregar_presets_json()
-saidas_atuais = carregar_saidas_json()
-entradas_atuais = carregar_entradas_json()
-notas_atuais = carregar_notas_json()
-coords_json_atuais = carregar_coordenadas_json()
+# Só carrega cada JSON no menu que usa (o rodapé de status carrega o restante
+# quando chega nele, com o cache de sessão deixando isso leve nos reruns).
+presets_email = carregar_presets_json() if menu_ativo in ("1. Emissão de Recibo", "3. Estoque, Amostras e Cadastros") else None
+saidas_atuais = carregar_saidas_json() if menu_ativo in ("4. Históricos e Relatórios", "5. Mapa (Estoque e Envios)") else None
+entradas_atuais = carregar_entradas_json() if menu_ativo == "4. Históricos e Relatórios" else None
+notas_atuais = carregar_notas_json() if menu_ativo in ("2. Entrada de Nota Fiscal (NF)", "4. Históricos e Relatórios") else None
+coords_json_atuais = carregar_coordenadas_json() if menu_ativo == "5. Mapa (Estoque e Envios)" else None
 
 grupos_cadastrados = sorted({
     _normalizar_grupo(it.get("grupo", ""), nome_item=it.get("nome", ""), cod_mestre=it.get("codigo_royal", ""))
@@ -3879,6 +4017,17 @@ with st.expander("🎨 Cor do Sistema e Status da Persistência (GitHub)"):
         if st.button("🔄 Sincronizar Agora", use_container_width=True, key="btn_forcar_sync_gh"):
             _limpar_caches_github()
             st.rerun()
+
+    if notas_atuais is None:
+        notas_atuais = carregar_notas_json()
+    if saidas_atuais is None:
+        saidas_atuais = carregar_saidas_json()
+    if entradas_atuais is None:
+        entradas_atuais = carregar_entradas_json()
+    if coords_json_atuais is None:
+        coords_json_atuais = carregar_coordenadas_json()
+    if presets_email is None:
+        presets_email = carregar_presets_json()
 
     aba_t_notas, aba_t_saidas, aba_t_entradas, aba_t_disp, aba_t_coords, aba_t_preset = st.tabs([
         "🧾 Notas Fiscais (JSON)",
