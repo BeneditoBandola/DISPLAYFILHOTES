@@ -1401,6 +1401,9 @@ def carregar_notas_json(forcar_github=False):
     return dados if isinstance(dados, list) else []
 
 def finalizar_nota_fiscal_entrada(numero_nota, filial, data_nf_str, itens_nota, observacao="", chave_nfe=""):
+    # A data registrada da nota e sempre a data de lancamento no sistema
+    # (hoje), nao a data de emissao do XML nem a sugerida pela chave.
+    data_nf_str = agora_br().strftime("%d/%m/%Y")
     dados = carregar_e_sincronizar_displays(forcar_github=True)
     notas = carregar_notas_json(forcar_github=True)
     data_hora_reg = agora_br().strftime("%d/%m/%Y %H:%M")
@@ -1845,6 +1848,54 @@ def carregar_saidas_json(forcar_github=False):
         return []
     return dados if isinstance(dados, list) else []
 
+
+# --- ENVIOS: AGRUPAR SAÍDAS POR RECIBO (mais recente primeiro) ---
+def _agrupar_envios_por_recibo(saidas):
+    def _parse_data_hora_envio(valor):
+        txt = str(valor or "").strip()
+        for fmt in ("%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M"):
+            try:
+                return datetime.strptime(txt, fmt)
+            except ValueError:
+                continue
+        dt_dia = _parse_data_flexivel(txt)
+        return datetime(dt_dia.year, dt_dia.month, dt_dia.day) if dt_dia else None
+
+    recibos = {}
+    for idx, reg in enumerate(saidas or []):
+        if not isinstance(reg, dict):
+            continue
+        id_rec = str(reg.get("id_recibo", "") or "").strip()
+        chave = id_rec or "|".join([
+            "sem-id", str(reg.get("data_hora", "")), str(reg.get("codigo_cliente", "")),
+            str(reg.get("nome_cliente", "")), str(reg.get("filial", "")),
+        ])
+        if chave not in recibos:
+            recibos[chave] = {
+                "id_recibo": id_rec,
+                "data_hora": str(reg.get("data_hora", "") or ""),
+                "data_hora_obj": _parse_data_hora_envio(reg.get("data_hora", "")),
+                "codigo_cliente": reg.get("codigo_cliente", ""),
+                "nome_cliente": str(reg.get("nome_cliente", "") or ""),
+                "filial": str(reg.get("filial", "") or ""),
+                "total_qtd": 0,
+                "itens": [],
+                "_ordem": idx,
+            }
+        try:
+            qtd_item = int(reg.get("quantidade", 0) or 0)
+        except (TypeError, ValueError):
+            qtd_item = 0
+        recibos[chave]["total_qtd"] += qtd_item
+        recibos[chave]["itens"].append(reg)
+        recibos[chave]["_ordem"] = max(recibos[chave]["_ordem"], idx)
+
+    # Mais recente primeiro; sem data valida vai para o fim, sem sumir.
+    return sorted(
+        recibos.values(),
+        key=lambda r: (r["data_hora_obj"] is not None, r["data_hora_obj"] or datetime.min, r["_ordem"]),
+        reverse=True,
+    )
 
 # --- PDF CLÁSSICO DE DISTRIBUIÇÃO DE ESTOQUE POR FILIAL ---
 def _texto_latin1_seguro(texto):
@@ -2388,7 +2439,7 @@ MENU_OPCOES = [
     "2. Entrada de Nota Fiscal (NF)",
     "3. Estoque, Amostras e Cadastros",
     "4. Históricos e Relatórios",
-    "5. Mapa (Estoque e Envios)"
+    "5. Envios"
 ]
 
 menu_ativo = st.radio(
@@ -2404,10 +2455,10 @@ lista_displays = [item["nome"] for item in dados_displays]
 # Só carrega cada JSON no menu que usa (o rodapé de status carrega o restante
 # quando chega nele, com o cache de sessão deixando isso leve nos reruns).
 presets_email = carregar_presets_json() if menu_ativo in ("1. Emissão de Recibo", "3. Estoque, Amostras e Cadastros") else None
-saidas_atuais = carregar_saidas_json() if menu_ativo in ("4. Históricos e Relatórios", "5. Mapa (Estoque e Envios)") else None
+saidas_atuais = carregar_saidas_json() if menu_ativo in ("4. Históricos e Relatórios", "5. Envios") else None
 entradas_atuais = carregar_entradas_json() if menu_ativo == "4. Históricos e Relatórios" else None
 notas_atuais = carregar_notas_json() if menu_ativo in ("2. Entrada de Nota Fiscal (NF)", "4. Históricos e Relatórios") else None
-coords_json_atuais = carregar_coordenadas_json() if menu_ativo == "5. Mapa (Estoque e Envios)" else None
+coords_json_atuais = None  # sem tela de mapa; o rodapé de status carrega se precisar
 
 grupos_cadastrados = sorted({
     _normalizar_grupo(it.get("grupo", ""), nome_item=it.get("nome", ""), cod_mestre=it.get("codigo_royal", ""))
@@ -2680,8 +2731,6 @@ elif menu_ativo == "2. Entrada de Nota Fiscal (NF)":
                 else:
                     if dados_xml["numero_nota"]:
                         st.session_state["nf_numero_input"] = dados_xml["numero_nota"]
-                    if dados_xml["data_emissao"]:
-                        st.session_state["nf_data_input"] = dados_xml["data_emissao"]
                     if dados_xml["fornecedor"]:
                         st.session_state["nf_forn_input"] = dados_xml["fornecedor"]
                     if dados_xml["chave_nfe"]:
@@ -2712,8 +2761,6 @@ elif menu_ativo == "2. Entrada de Nota Fiscal (NF)":
                 st.warning(msg_chave)
             else:
                 st.session_state["nf_numero_input"] = info_chave["numero_nota"]
-                if info_chave["data_sugerida"]:
-                    st.session_state["nf_data_input"] = info_chave["data_sugerida"]
                 if not str(st.session_state.get("nf_forn_input", "") or "").strip():
                     st.session_state["nf_forn_input"] = info_chave["fornecedor_sugerido"]
                 st.session_state["msg_estoque_atualizado"] = (
@@ -2772,8 +2819,6 @@ elif menu_ativo == "2. Entrada de Nota Fiscal (NF)":
                     else:
                         if dados_xml["numero_nota"]:
                             st.session_state["nf_numero_input"] = dados_xml["numero_nota"]
-                        if dados_xml["data_emissao"]:
-                            st.session_state["nf_data_input"] = dados_xml["data_emissao"]
                         if dados_xml["fornecedor"]:
                             st.session_state["nf_forn_input"] = dados_xml["fornecedor"]
                         # Nao mexer em nf_chave_input aqui: esse campo ja foi criado
@@ -2797,7 +2842,7 @@ elif menu_ativo == "2. Entrada de Nota Fiscal (NF)":
         with col_nf2:
             filial_nf_input = st.selectbox("Filial:", TODAS_FILIAIS, key="nf_filial_input")
         with col_nf3:
-            data_nf_input = st.date_input("Data da Nota:", value=agora_br().date(), format="DD/MM/YYYY", key="nf_data_input")
+            data_nf_input = st.date_input("Data de lançamento (hoje):", value=agora_br().date(), format="DD/MM/YYYY", disabled=True)
 
         st.markdown("#### Edição de Itens")
         col_it1, col_it2 = st.columns([2, 1.5])
@@ -3671,325 +3716,32 @@ elif menu_ativo == "4. Históricos e Relatórios":
 
 
 # ==============================================================================
-# ÁREA 5: MAPA (ONDE TENHO ESTOQUE / ONDE FOI ENVIADO)
+# ÁREA 5: ENVIOS (TODOS OS RECIBOS, MAIS RECENTE PRIMEIRO)
 # ==============================================================================
-elif menu_ativo == "5. Mapa (Estoque e Envios)":
-    st.subheader("🗺️ Mapa de Estoque nas Filiais e Envios Realizados")
-    st.caption("Selecione um ou mais itens, tipo (Materiais / Amostras / Todos) e o que deseja visualizar no mapa.")
-
-    col_mp1, col_mp2 = st.columns([2, 2])
-    with col_mp1:
-        tipo_item_mapa = st.selectbox(
-            "Tipo de item:",
-            ["Todos", "Apenas Amostras", "Apenas Materiais"],
-            key="mapa_tipo_item"
-        )
-    with col_mp2:
-        camada_mapa = st.multiselect(
-            "O que pingar no mapa:",
-            ["Estoque nas Filiais", "Envios Realizados (Clientes)"],
-            default=["Estoque nas Filiais", "Envios Realizados (Clientes)"],
-            key="mapa_camadas_sel"
-        )
-
-    opcoes_itens_mapa = []
-    for it in dados_displays:
-        nome_m = it.get("nome", "")
-        venc_m = it.get("data_vencimento", "")
-        eh_am_m = _eh_amostra(nome_m, venc_m, bool(it.get("eh_amostra", False)))
-        if tipo_item_mapa == "Apenas Amostras" and not eh_am_m:
-            continue
-        if tipo_item_mapa == "Apenas Materiais" and eh_am_m:
-            continue
-        opcoes_itens_mapa.append(nome_m)
-
-    itens_selecionados_mapa = st.multiselect(
-        "Selecione um ou mais materiais/amostras (vazio = todos do filtro):",
-        options=opcoes_itens_mapa,
-        default=[],
-        key="mapa_itens_multisel"
-    )
-    alvo_itens_set = set(itens_selecionados_mapa) if itens_selecionados_mapa else set(opcoes_itens_mapa)
-
-    buscar_end_exato = st.checkbox(
-        "Buscar coordenadas exatas de endereço pela internet quando faltar na planilha/JSON",
-        value=False,
-        key="mapa_geo_rede"
-    )
-
-    try:
-        df_cli_mapa = carregar_planilha()
-    except Exception:
-        df_cli_mapa = pd.DataFrame()
-
-    mapa_cli_info = {}
-    if not df_cli_mapa.empty and "CÓDIGO" in df_cli_mapa.columns:
-        for _, r_c in df_cli_mapa.iterrows():
-            try:
-                cod_c = int(r_c["CÓDIGO"])
-                mapa_cli_info[cod_c] = {
-                    "nome": str(r_c.get("NOME", "") or ""),
-                    "endereco": str(r_c.get("ENDEREÇO", "") or ""),
-                    "bairro": str(r_c.get("BAIRRO", "") or ""),
-                    "cidade": str(r_c.get("CIDADE", "") or ""),
-                    "uf": str(r_c.get("UF", "") or ""),
-                }
-            except Exception:
-                continue
-
-    mapa_coords_xlsx, status_xlsx = carregar_coordenadas_clientes_xlsx(ARQUIVO_XLSX_COORDENADAS)
-    if status_xlsx != "ok":
-        st.caption(f"ℹ️ `{ARQUIVO_XLSX_COORDENADAS}` ({status_xlsx}) — usando `coordenadas_clientes.json`, cidades e apoio online.")
-
-    pontos_mapa = []
-    clientes_sem_coord_detectados = {}
-
-    if "Estoque nas Filiais" in camada_mapa:
-        for it in dados_displays:
-            nome_d = it.get("nome", "")
-            if nome_d not in alvo_itens_set:
-                continue
-            saldos_d = it.get("saldos_por_filial", {})
-            for fl in TODAS_FILIAIS:
-                qtd_fl = int(saldos_d.get(fl, 0))
-                if qtd_fl <= 0:
-                    continue
-                coord, origem_coord = obter_coordenadas_ponto(cidade=fl, uf="", permitir_rede=buscar_end_exato)
-                if coord:
-                    pontos_mapa.append({
-                        "Camada": "Estoque Filial",
-                        "Local": f"Filial {fl}",
-                        "Item": nome_d,
-                        "Quantidade": qtd_fl,
-                        "Precisão": origem_coord,
-                        "lat": coord[0],
-                        "lon": coord[1]
-                    })
-
-    if "Envios Realizados (Clientes)" in camada_mapa:
-        for s_reg in saidas_atuais:
-            nome_s = str(s_reg.get("display", "") or "").strip().upper()
-            if nome_s not in alvo_itens_set:
-                continue
-            qtd_s = int(s_reg.get("quantidade", 0))
-            cod_cli_s = s_reg.get("codigo_cliente")
-            cod_int_s = int(cod_cli_s) if str(cod_cli_s or "").isdigit() else None
-            info_c = mapa_cli_info.get(cod_int_s) if cod_int_s is not None else None
-
-            end_c = info_c["endereco"] if info_c else ""
-            bai_c = info_c["bairro"] if info_c else ""
-            cid_c = info_c["cidade"] if info_c else str(s_reg.get("filial", "") or "")
-            uf_c = info_c["uf"] if info_c else ""
-
-            coord = None
-            origem_coord = "Sem coordenada"
-
-            if cod_int_s is not None and str(cod_int_s) in coords_json_atuais:
-                reg_cj = coords_json_atuais[str(cod_int_s)]
-                lat_j = _converter_float_coordenada(reg_cj.get("latitude"))
-                lon_j = _converter_float_coordenada(reg_cj.get("longitude"))
-                if lat_j is not None and lon_j is not None:
-                    coord = (lat_j, lon_j)
-                    origem_coord = "JSON próprio"
-
-            if not coord and cod_int_s is not None and cod_int_s in mapa_coords_xlsx:
-                coord = mapa_coords_xlsx[cod_int_s]
-                origem_coord = "Planilha coordenadas"
-            elif not coord and cod_int_s is not None:
-                clientes_sem_coord_detectados[cod_int_s] = str(s_reg.get("nome_cliente") or (info_c["nome"] if info_c else f"Cliente {cod_int_s}"))
-
-            if not coord:
-                coord, origem_coord = obter_coordenadas_ponto(
-                    endereco=end_c,
-                    bairro=bai_c,
-                    cidade=cid_c,
-                    uf=uf_c,
-                    permitir_rede=buscar_end_exato
-                )
-
-            if coord:
-                pontos_mapa.append({
-                    "Camada": "Envio Cliente",
-                    "Local": f"{cod_cli_s} - {s_reg.get('nome_cliente', 'Cliente')} ({cid_c or s_reg.get('filial', '')})",
-                    "Item": nome_s,
-                    "Quantidade": qtd_s,
-                    "Precisão": origem_coord,
-                    "lat": coord[0],
-                    "lon": coord[1]
-                })
-
-    if not pontos_mapa:
-        st.info("Nenhum ponto encontrado para os filtros selecionados (verifique se há estoque > 0 ou envios registrados para os itens escolhidos).")
+elif menu_ativo == "5. Envios":
+    st.subheader("📤 Envios")
+    recibos_envios = _agrupar_envios_por_recibo(saidas_atuais or [])
+    if not recibos_envios:
+        st.info("Nenhum recibo enviado ainda.")
     else:
-        df_pontos = pd.DataFrame(pontos_mapa)
-        st.caption(f"Pontos plotados: **{len(df_pontos)}**  |  Total de unidades representadas: **{int(df_pontos['Quantidade'].sum())}**")
-
-        estilo_mapa_base = st.radio(
-            "Estilo do mapa:",
-            ["Mapa Claro (Estilo Google/Rua)", "Mapa Escuro"],
-            horizontal=True,
-            key="mapa_estilo_base_sel"
-        )
-
-        renderizou_folium = False
-        try:
-            import folium
-            import streamlit.components.v1 as components
-
-            lat_media = float(df_pontos["lat"].mean())
-            lon_media = float(df_pontos["lon"].mean())
-
-            tiles_url = (
-                "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-                if estilo_mapa_base.startswith("Mapa Claro")
-                else "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
+        st.caption(f"{len(recibos_envios)} recibo(s) enviado(s), do mais recente para o mais antigo.")
+        for rec_envio in recibos_envios:
+            cliente_envio = rec_envio["nome_cliente"] or "-"
+            if str(rec_envio["codigo_cliente"]).strip():
+                cliente_envio = f"{rec_envio['codigo_cliente']} - {cliente_envio}"
+            titulo_envio = (
+                f"{rec_envio['data_hora'] or 'Sem data'} | Recibo {rec_envio['id_recibo'] or 's/n'} | "
+                f"{cliente_envio} | {rec_envio['filial'] or '-'} | Total: {rec_envio['total_qtd']} un."
             )
-            tiles_attr = (
-                "&copy; OpenStreetMap contributors"
-                if estilo_mapa_base.startswith("Mapa Claro")
-                else "Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ"
-            )
-
-            m = folium.Map(location=[lat_media, lon_media], zoom_start=7, tiles=tiles_url, attr=tiles_attr, control_scale=True)
-
-            bounds = []
-            for _, pt in df_pontos.iterrows():
-                lat_p = float(pt["lat"])
-                lon_p = float(pt["lon"])
-                bounds.append([lat_p, lon_p])
-
-                is_filial = pt["Camada"] == "Estoque Filial"
-                cor_pin = "#7B1FA2" if is_filial else "#D32F2F"
-                borda_pin = "#FFFFFF"
-                qtd_txt = int(pt["Quantidade"])
-
-                popup_html = (
-                    f"<div style='font-family: Arial, sans-serif; font-size: 12px; min-width: 180px;'>"
-                    f"<div style='font-weight: bold; color: {cor_pin}; margin-bottom: 4px;'>{pt['Camada']}</div>"
-                    f"<b>Local:</b> {pt['Local']}<br>"
-                    f"<b>Item:</b> {pt['Item']}<br>"
-                    f"<b>Quantidade:</b> <b>{qtd_txt}</b><br>"
-                    f"<span style='color:#666;'>({pt['Precisão']})</span>"
-                    f"</div>"
-                )
-
-                pin_html = f"""
-                <div style="
-                    position: relative;
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    transform: translate(-50%, -100%);
-                ">
-                    <div style="
-                        background-color: {cor_pin};
-                        color: #FFFFFF;
-                        border: 2px solid {borda_pin};
-                        border-radius: 14px;
-                        padding: 3px 8px;
-                        font-size: 11px;
-                        font-weight: 800;
-                        font-family: Arial, sans-serif;
-                        box-shadow: 0 3px 8px rgba(0,0,0,0.45);
-                        white-space: nowrap;
-                    ">
-                        {qtd_txt} un.
-                    </div>
-                    <div style="
-                        width: 0;
-                        height: 0;
-                        border-left: 7px solid transparent;
-                        border-right: 7px solid transparent;
-                        border-top: 10px solid {cor_pin};
-                        margin-top: -1px;
-                        filter: drop-shadow(0 2px 2px rgba(0,0,0,0.35));
-                    "></div>
-                </div>
-                """
-
-                folium.Marker(
-                    location=[lat_p, lon_p],
-                    icon=folium.DivIcon(html=pin_html, icon_size=(0, 0), icon_anchor=(0, 0)),
-                    popup=folium.Popup(popup_html, max_width=300),
-                    tooltip=f"{pt['Camada']} | {pt['Local']} | {pt['Item']} ({qtd_txt} un.)"
-                ).add_to(m)
-
-            if len(bounds) > 1:
-                m.fit_bounds(bounds, padding=(30, 30))
-
-            components.html(m._repr_html_(), height=480)
-            renderizou_folium = True
-        except Exception:
-            renderizou_folium = False
-
-        if not renderizou_folium:
-            st.map(df_pontos[["lat", "lon"]])
-
-        st.markdown("#### 📋 Pontos Exibidos no Mapa")
-        st.dataframe(
-            df_pontos[["Camada", "Local", "Item", "Quantidade", "Precisão"]],
-            use_container_width=True,
-            hide_index=True
-        )
-
-    st.divider()
-    with st.expander("📍 Atualizar Coordenadas de Cliente no JSON (`coordenadas_clientes.json`)"):
-        if clientes_sem_coord_detectados:
-            st.caption(
-                "Clientes sem coordenada na planilha nem no JSON: "
-                + ", ".join([f"{c} ({n})" for c, n in list(clientes_sem_coord_detectados.items())[:8]])
-            )
-        else:
-            st.caption("Cadastre ou atualize latitude e longitude de qualquer cliente diretamente no `coordenadas_clientes.json` no GitHub.")
-
-        opcoes_cli_coord = []
-        if not df_cli_mapa.empty and "CÓDIGO" in df_cli_mapa.columns:
-            for _, rc in df_cli_mapa.iterrows():
-                try:
-                    ci = int(rc["CÓDIGO"])
-                    opcoes_cli_coord.append(f"{ci} - {str(rc.get('NOME', '')).strip()}")
-                except Exception:
-                    continue
-
-        if opcoes_cli_coord:
-            cli_coord_sel = st.selectbox("Cliente:", opcoes_cli_coord, key="sel_cli_coord_json")
-            cod_cli_coord = int(cli_coord_sel.split(" - ")[0])
-            nome_cli_coord = cli_coord_sel.split(" - ", 1)[1] if " - " in cli_coord_sel else ""
-        else:
-            cod_cli_coord_txt = st.text_input("Código do Cliente:", placeholder="Ex: 17129", key="txt_cli_coord_json")
-            cod_cli_coord = int(cod_cli_coord_txt) if cod_cli_coord_txt.strip().isdigit() else None
-            nome_cli_coord = ""
-
-        coord_atual_reg = coords_json_atuais.get(str(cod_cli_coord), {}) if cod_cli_coord is not None else {}
-        col_la, col_lo = st.columns(2)
-        with col_la:
-            lat_input_txt = st.text_input(
-                "Latitude:",
-                value=str(coord_atual_reg.get("latitude", "")),
-                placeholder="Ex: -21.7878",
-                key="lat_cli_coord_json"
-            )
-        with col_lo:
-            lon_input_txt = st.text_input(
-                "Longitude:",
-                value=str(coord_atual_reg.get("longitude", "")),
-                placeholder="Ex: -46.5614",
-                key="lon_cli_coord_json"
-            )
-
-        if st.button("💾 Salvar Coordenada no JSON", use_container_width=True, key="btn_salvar_coord_json"):
-            lat_val = _converter_float_coordenada(lat_input_txt)
-            lon_val = _converter_float_coordenada(lon_input_txt)
-            if cod_cli_coord is None:
-                st.warning("Selecione ou informe um código de cliente válido.")
-            elif lat_val is None or lon_val is None:
-                st.warning("Informe valores numéricos válidos para Latitude e Longitude.")
-            else:
-                ok_cj = salvar_coordenada_cliente_json(cod_cli_coord, lat_val, lon_val, nome_cliente=nome_cli_coord)
-                if ok_cj:
-                    st.session_state["msg_estoque_atualizado"] = f"📍 Coordenada salva em coordenadas_clientes.json para o cliente {cod_cli_coord}!"
-                st.rerun()
-
+            with st.expander(titulo_envio):
+                df_itens_envio = pd.DataFrame([{
+                    "Material": it.get("display", ""),
+                    "Cód. Royal": it.get("codigo_royal", ""),
+                    "Grupo": it.get("grupo", ""),
+                    "Qtd": it.get("quantidade", 0),
+                    "Observação": it.get("observacao", ""),
+                } for it in rec_envio["itens"]])
+                st.dataframe(df_itens_envio, use_container_width=True, hide_index=True)
 
 # ==============================================================================
 # ÁREA DISCRETA NO FIM: COR DO TEMA, STATUS E SINCRONIZAÇÃO GITHUB
