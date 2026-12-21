@@ -3723,14 +3723,28 @@ elif menu_ativo == "5. Envios":
     st.markdown(
         """
         <style>
+        [data-testid="stExpander"] {
+            border: 1px solid #1E3A8A !important;
+            border-radius: 8px !important;
+            margin-bottom: 10px !important;
+            overflow: hidden !important;
+        }
         [data-testid="stExpander"] summary {
-            padding-top: 14px !important;
-            padding-bottom: 14px !important;
+            background-color: #1E3A8A !important;
+            padding: 14px 16px !important;
+        }
+        [data-testid="stExpander"] summary:hover {
+            background-color: #17306E !important;
         }
         [data-testid="stExpander"] summary p {
-            font-size: 18px !important;
-            line-height: 1.55 !important;
-            font-weight: 600 !important;
+            color: #FFFFFF !important;
+            font-size: 17px !important;
+            line-height: 1.5 !important;
+            font-weight: 700 !important;
+        }
+        [data-testid="stExpander"] summary svg {
+            fill: #FFFFFF !important;
+            color: #FFFFFF !important;
         }
         [data-testid="stExpander"] [data-testid="stDataFrame"] {
             font-size: 16px !important;
@@ -3767,11 +3781,13 @@ elif menu_ativo == "5. Envios":
             cliente_envio = rec_envio["nome_cliente"] or "-"
             if str(rec_envio["codigo_cliente"]).strip():
                 cliente_envio = f"{rec_envio['codigo_cliente']} - {cliente_envio}"
-            titulo_envio = (
-                f"{rec_envio['data_hora'] or 'Sem data'} | Recibo {rec_envio['id_recibo'] or 's/n'} | "
-                f"{cliente_envio} | {rec_envio['filial'] or '-'} | Total: {rec_envio['total_qtd']} un."
-            )
+            titulo_envio = f"{rec_envio['data_hora'] or 'Sem data'}  —  {cliente_envio}"
             with st.expander(titulo_envio):
+                st.markdown(
+                    f"**Recibo:** {rec_envio['id_recibo'] or 's/n'} &nbsp;|&nbsp; "
+                    f"**Filial:** {rec_envio['filial'] or '-'} &nbsp;|&nbsp; "
+                    f"**Total:** {rec_envio['total_qtd']} un."
+                )
                 df_itens_envio = pd.DataFrame([{
                     "Material": it.get("display", ""),
                     "Cód. Royal": it.get("codigo_royal", ""),
