@@ -3724,6 +3724,25 @@ elif menu_ativo == "5. Envios":
     if not recibos_envios:
         st.info("Nenhum recibo enviado ainda.")
     else:
+        col_env_f1, col_env_f2 = st.columns(2)
+        with col_env_f1:
+            filtro_env_filial = st.selectbox("Filial:", ["Todas"] + TODAS_FILIAIS, key="envios_filtro_filial")
+        materiais_envios = sorted({
+            str(it.get("display", "") or "").strip()
+            for rec in recibos_envios for it in rec["itens"]
+            if str(it.get("display", "") or "").strip()
+        })
+        with col_env_f2:
+            filtro_env_material = st.selectbox("Material:", ["Todos"] + materiais_envios, key="envios_filtro_material")
+        if filtro_env_filial != "Todas":
+            recibos_envios = [r for r in recibos_envios if r["filial"] == filtro_env_filial]
+        if filtro_env_material != "Todos":
+            recibos_envios = [
+                r for r in recibos_envios
+                if any(str(it.get("display", "") or "").strip() == filtro_env_material for it in r["itens"])
+            ]
+        if not recibos_envios:
+            st.info("Nenhum envio encontrado para esse filtro.")
         st.caption(f"{len(recibos_envios)} recibo(s) enviado(s), do mais recente para o mais antigo.")
         for rec_envio in recibos_envios:
             cliente_envio = rec_envio["nome_cliente"] or "-"
