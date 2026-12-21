@@ -3720,6 +3720,25 @@ elif menu_ativo == "4. Históricos e Relatórios":
 # ==============================================================================
 elif menu_ativo == "5. Envios":
     st.subheader("📤 Envios")
+    st.markdown(
+        """
+        <style>
+        [data-testid="stExpander"] summary {
+            padding-top: 14px !important;
+            padding-bottom: 14px !important;
+        }
+        [data-testid="stExpander"] summary p {
+            font-size: 18px !important;
+            line-height: 1.55 !important;
+            font-weight: 600 !important;
+        }
+        [data-testid="stExpander"] [data-testid="stDataFrame"] {
+            font-size: 16px !important;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
     recibos_envios = _agrupar_envios_por_recibo(saidas_atuais or [])
     if not recibos_envios:
         st.info("Nenhum recibo enviado ainda.")
