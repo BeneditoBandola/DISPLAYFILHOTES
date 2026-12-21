@@ -1,1 +1,99 @@
-[]
+[
+  {
+    "data_hora_registro": "21/12/2026 08:59",
+    "data": "30/11/2026",
+    "nota": "899987",
+    "filial": "São João da Boa Vista",
+    "grupo": "GERAL, Royal",
+    "total_qtd": 93,
+    "qtd_itens": 12,
+    "observacao": "",
+    "itens": [
+      {
+        "material_lote": "STOPPER SEU CAO E DE ALGUMA RACA ESPECIFICA?",
+        "cod_mestre": "ROYMMK2072",
+        "forn": "AUTENTICA LOGISTICA INTEGRADA LTDA",
+        "grupo": "GERAL",
+        "qtd": 3
+      },
+      {
+        "material_lote": "STOPPER SEU GATO E DE ALGUMA RACA ESPECIFICA?",
+        "cod_mestre": "ROYMMK2114",
+        "forn": "AUTENTICA LOGISTICA INTEGRADA LTDA",
+        "grupo": "GERAL",
+        "qtd": 5
+      },
+      {
+        "material_lote": "STOPPER SEU GATO E FILHOTE?",
+        "cod_mestre": "ROYMMK2115",
+        "forn": "AUTENTICA LOGISTICA INTEGRADA LTDA",
+        "grupo": "GERAL",
+        "qtd": 6
+      },
+      {
+        "material_lote": "STOPPER SEU GATO POSSUI ALGUMA SENSIBILIDADE?",
+        "cod_mestre": "ROYMMK2116",
+        "forn": "AUTENTICA LOGISTICA INTEGRADA LTDA",
+        "grupo": "GERAL",
+        "qtd": 6
+      },
+      {
+        "material_lote": "STOPPER SEU CAO E FILHOTE?",
+        "cod_mestre": "ROYMMK2117",
+        "forn": "AUTENTICA LOGISTICA INTEGRADA LTDA",
+        "grupo": "GERAL",
+        "qtd": 6
+      },
+      {
+        "material_lote": "STOPPER SEU CAO POSSUI ALGUMA SENSIBILIDADE?",
+        "cod_mestre": "ROYMMK2118",
+        "forn": "AUTENTICA LOGISTICA INTEGRADA LTDA",
+        "grupo": "GERAL",
+        "qtd": 6
+      },
+      {
+        "material_lote": "MOLDURA NOVOS PRECOS IMPERDIVEIS",
+        "cod_mestre": "ROYMMK2244",
+        "forn": "AUTENTICA LOGISTICA INTEGRADA LTDA",
+        "grupo": "GERAL",
+        "qtd": 2
+      },
+      {
+        "material_lote": "STOPPER C/ SUPORTE TIPO SARGENTO - SAUDE E MAGNIFICA",
+        "cod_mestre": "ROYMMK2249",
+        "forn": "AUTENTICA LOGISTICA INTEGRADA LTDA",
+        "grupo": "GERAL",
+        "qtd": 1
+      },
+      {
+        "material_lote": "STOPPER C/ SUPORTE NUTRICAO DE QUALIDADE",
+        "cod_mestre": "ROYMMK2598",
+        "forn": "AUTENTICA LOGISTICA INTEGRADA LTDA",
+        "grupo": "GERAL",
+        "qtd": 2
+      },
+      {
+        "material_lote": "STOPPER C/ SUPORTE SARGENTO NUTRIR",
+        "cod_mestre": "ROYMMK2648",
+        "forn": "AUTENTICA LOGISTICA INTEGRADA LTDA",
+        "grupo": "GERAL",
+        "qtd": 11
+      },
+      {
+        "material_lote": "WOBBLER A MARCA MAIS RECOMENDADA POR MEDICOS VETERINARIOS DO BRASIL",
+        "cod_mestre": "ROYMMK2987",
+        "forn": "AUTENTICA LOGISTICA INTEGRADA LTDA",
+        "grupo": "GERAL",
+        "qtd": 40
+      },
+      {
+        "material_lote": "PLACA EM PS AQUI TEM ROYAL CANIN",
+        "cod_mestre": "ROYMMK2989",
+        "forn": "AUTENTICA LOGISTICA INTEGRADA LTDA",
+        "grupo": "Royal",
+        "qtd": 5
+      }
+    ],
+    "chave_nfe": "35261111617219000231550000008999871717484392"
+  }
+]
