@@ -3729,22 +3729,22 @@ elif menu_ativo == "5. Envios":
             margin-bottom: 10px !important;
             overflow: hidden !important;
         }
-        [data-testid="stExpander"] summary {
-            background-color: #1E3A8A !important;
+        [data-testid="stExpander"] details summary, [data-testid="stExpander"] summary {
+            background-color: #DCE6F5 !important;
             padding: 14px 16px !important;
         }
-        [data-testid="stExpander"] summary:hover {
-            background-color: #17306E !important;
+        [data-testid="stExpander"] details summary:hover, [data-testid="stExpander"] summary:hover {
+            background-color: #C9D8F0 !important;
         }
-        [data-testid="stExpander"] summary p {
-            color: #FFFFFF !important;
+        [data-testid="stExpander"] details summary p, [data-testid="stExpander"] summary p, [data-testid="stExpander"] summary span {
+            color: #102A5C !important;
             font-size: 17px !important;
             line-height: 1.5 !important;
             font-weight: 700 !important;
         }
-        [data-testid="stExpander"] summary svg {
-            fill: #FFFFFF !important;
-            color: #FFFFFF !important;
+        [data-testid="stExpander"] details summary svg, [data-testid="stExpander"] summary svg {
+            fill: #102A5C !important;
+            color: #102A5C !important;
         }
         [data-testid="stExpander"] [data-testid="stDataFrame"] {
             font-size: 16px !important;
@@ -3781,7 +3781,10 @@ elif menu_ativo == "5. Envios":
             cliente_envio = rec_envio["nome_cliente"] or "-"
             if str(rec_envio["codigo_cliente"]).strip():
                 cliente_envio = f"{rec_envio['codigo_cliente']} - {cliente_envio}"
-            titulo_envio = f"{rec_envio['data_hora'] or 'Sem data'}  —  {cliente_envio}"
+            data_envio_txt = rec_envio['data_hora'] or 'Sem data'
+            if ' ' in data_envio_txt:
+                data_envio_txt = data_envio_txt.replace(' ', ' às ', 1)
+            titulo_envio = f"{data_envio_txt}  —  {cliente_envio}"
             with st.expander(titulo_envio):
                 st.markdown(
                     f"**Recibo:** {rec_envio['id_recibo'] or 's/n'} &nbsp;|&nbsp; "
