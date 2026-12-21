@@ -2527,7 +2527,7 @@ elif menu_ativo == "2. Entrada de Nota Fiscal (NF)":
     if "itens_nf_rascunho" not in st.session_state:
         st.session_state["itens_nf_rascunho"] = []
 
-    aba_nf_lancar, aba_nf_apagar = st.tabs(["➕ Lançar / Importar NF", "🗑️ Apagar / Estornar NF"])
+    aba_nf_lancar, aba_nf_lista, aba_nf_apagar = st.tabs(["➕ Lançar / Importar NF", "📋 Notas Lançadas", "🗑️ Apagar / Estornar NF"])
 
     with aba_nf_lancar:
         st.markdown("#### 📄 Importar XML da NF-e")
@@ -2805,6 +2805,30 @@ elif menu_ativo == "2. Entrada de Nota Fiscal (NF)":
                 st.session_state["msg_estoque_atualizado"] = ("✅ " if ok_nf else "⚠️ ") + msg_nf
                 st.rerun()
 
+    with aba_nf_lista:
+        st.markdown("#### 📋 Todas as notas que deram entrada")
+        if not notas_atuais:
+            st.info("Nenhuma nota fiscal lançada ainda.")
+        else:
+            st.caption(f"{len(notas_atuais)} nota(s) lançada(s), da mais recente para a mais antiga.")
+            for nota_reg in reversed(notas_atuais):
+                titulo_nota = (
+                    f"NF {nota_reg.get('nota', '-')} | Data: {nota_reg.get('data', '-')} | "
+                    f"Filial: {nota_reg.get('filial', '-')} | Total: {nota_reg.get('total_qtd', 0)} un."
+                )
+                with st.expander(titulo_nota):
+                    itens_nota_reg = nota_reg.get("itens", []) or []
+                    if not itens_nota_reg:
+                        st.caption("Sem itens registrados nesta nota.")
+                    else:
+                        df_itens_nota = pd.DataFrame([{
+                            "Material/Lote": it.get("material_lote", ""),
+                            "Cód. Mestre": it.get("cod_mestre", ""),
+                            "Fornecedor": it.get("forn", ""),
+                            "Qtd": it.get("qtd", 0),
+                            "Vencimento": it.get("data_vencimento", ""),
+                        } for it in itens_nota_reg])
+                        st.dataframe(df_itens_nota, use_container_width=True, hide_index=True)
     with aba_nf_apagar:
         if not notas_atuais:
             st.info("Nenhuma nota fiscal lançada para apagar.")
