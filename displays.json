@@ -82,5 +82,173 @@
       "Poços de Caldas": 0,
       "Juiz de Fora": 0
     }
+  },
+  {
+    "codigo_royal": "ROYMMK2072",
+    "nome": "STOPPER SEU CAO E DE ALGUMA RACA ESPECIFICA?",
+    "grupo": "GERAL",
+    "imagem": null,
+    "saldos_por_filial": {
+      "São João da Boa Vista": 3,
+      "São José do Rio Preto": 0,
+      "Poços de Caldas": 0,
+      "Juiz de Fora": 0
+    },
+    "data_vencimento": "",
+    "eh_amostra": false
+  },
+  {
+    "codigo_royal": "ROYMMK2114",
+    "nome": "STOPPER SEU GATO E DE ALGUMA RACA ESPECIFICA?",
+    "grupo": "GERAL",
+    "imagem": null,
+    "saldos_por_filial": {
+      "São João da Boa Vista": 5,
+      "São José do Rio Preto": 0,
+      "Poços de Caldas": 0,
+      "Juiz de Fora": 0
+    },
+    "data_vencimento": "",
+    "eh_amostra": false
+  },
+  {
+    "codigo_royal": "ROYMMK2115",
+    "nome": "STOPPER SEU GATO E FILHOTE?",
+    "grupo": "GERAL",
+    "imagem": null,
+    "saldos_por_filial": {
+      "São João da Boa Vista": 6,
+      "São José do Rio Preto": 0,
+      "Poços de Caldas": 0,
+      "Juiz de Fora": 0
+    },
+    "data_vencimento": "",
+    "eh_amostra": false
+  },
+  {
+    "codigo_royal": "ROYMMK2116",
+    "nome": "STOPPER SEU GATO POSSUI ALGUMA SENSIBILIDADE?",
+    "grupo": "GERAL",
+    "imagem": null,
+    "saldos_por_filial": {
+      "São João da Boa Vista": 6,
+      "São José do Rio Preto": 0,
+      "Poços de Caldas": 0,
+      "Juiz de Fora": 0
+    },
+    "data_vencimento": "",
+    "eh_amostra": false
+  },
+  {
+    "codigo_royal": "ROYMMK2117",
+    "nome": "STOPPER SEU CAO E FILHOTE?",
+    "grupo": "GERAL",
+    "imagem": null,
+    "saldos_por_filial": {
+      "São João da Boa Vista": 6,
+      "São José do Rio Preto": 0,
+      "Poços de Caldas": 0,
+      "Juiz de Fora": 0
+    },
+    "data_vencimento": "",
+    "eh_amostra": false
+  },
+  {
+    "codigo_royal": "ROYMMK2118",
+    "nome": "STOPPER SEU CAO POSSUI ALGUMA SENSIBILIDADE?",
+    "grupo": "GERAL",
+    "imagem": null,
+    "saldos_por_filial": {
+      "São João da Boa Vista": 6,
+      "São José do Rio Preto": 0,
+      "Poços de Caldas": 0,
+      "Juiz de Fora": 0
+    },
+    "data_vencimento": "",
+    "eh_amostra": false
+  },
+  {
+    "codigo_royal": "ROYMMK2244",
+    "nome": "MOLDURA NOVOS PRECOS IMPERDIVEIS",
+    "grupo": "GERAL",
+    "imagem": null,
+    "saldos_por_filial": {
+      "São João da Boa Vista": 2,
+      "São José do Rio Preto": 0,
+      "Poços de Caldas": 0,
+      "Juiz de Fora": 0
+    },
+    "data_vencimento": "",
+    "eh_amostra": false
+  },
+  {
+    "codigo_royal": "ROYMMK2249",
+    "nome": "STOPPER C/ SUPORTE TIPO SARGENTO - SAUDE E MAGNIFICA",
+    "grupo": "GERAL",
+    "imagem": null,
+    "saldos_por_filial": {
+      "São João da Boa Vista": 1,
+      "São José do Rio Preto": 0,
+      "Poços de Caldas": 0,
+      "Juiz de Fora": 0
+    },
+    "data_vencimento": "",
+    "eh_amostra": false
+  },
+  {
+    "codigo_royal": "ROYMMK2598",
+    "nome": "STOPPER C/ SUPORTE NUTRICAO DE QUALIDADE",
+    "grupo": "GERAL",
+    "imagem": null,
+    "saldos_por_filial": {
+      "São João da Boa Vista": 2,
+      "São José do Rio Preto": 0,
+      "Poços de Caldas": 0,
+      "Juiz de Fora": 0
+    },
+    "data_vencimento": "",
+    "eh_amostra": false
+  },
+  {
+    "codigo_royal": "ROYMMK2648",
+    "nome": "STOPPER C/ SUPORTE SARGENTO NUTRIR",
+    "grupo": "GERAL",
+    "imagem": null,
+    "saldos_por_filial": {
+      "São João da Boa Vista": 11,
+      "São José do Rio Preto": 0,
+      "Poços de Caldas": 0,
+      "Juiz de Fora": 0
+    },
+    "data_vencimento": "",
+    "eh_amostra": false
+  },
+  {
+    "codigo_royal": "ROYMMK2987",
+    "nome": "WOBBLER A MARCA MAIS RECOMENDADA POR MEDICOS VETERINARIOS DO BRASIL",
+    "grupo": "GERAL",
+    "imagem": null,
+    "saldos_por_filial": {
+      "São João da Boa Vista": 40,
+      "São José do Rio Preto": 0,
+      "Poços de Caldas": 0,
+      "Juiz de Fora": 0
+    },
+    "data_vencimento": "",
+    "eh_amostra": false
+  },
+  {
+    "codigo_royal": "ROYMMK2989",
+    "nome": "PLACA EM PS AQUI TEM ROYAL CANIN",
+    "grupo": "Royal",
+    "imagem": null,
+    "saldos_por_filial": {
+      "São João da Boa Vista": 5,
+      "São José do Rio Preto": 0,
+      "Poços de Caldas": 0,
+      "Juiz de Fora": 0
+    },
+    "data_vencimento": "",
+    "eh_amostra": false
   }
 ]
